@@ -13,6 +13,12 @@ import argparse
 import json
 from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+# 报告归档日与页脚时间戳统一用北京时间（cron 已改为 Asia/Shanghai 08:10 触发）。
+# 服务器仍是 UTC，若继续用 datetime.now()（=本地 UTC），页脚会写成 00:xx，
+# 与文件名/投递时刻的北京时间口径矛盾。
+TZ = ZoneInfo("Asia/Shanghai")
 
 
 def generate_markdown(items, output_date, min_score=3, top_k=None):
@@ -93,7 +99,7 @@ def generate_markdown(items, output_date, min_score=3, top_k=None):
 
     # Stats footer
     lines.append("---")
-    lines.append(f"*生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}*")
+    lines.append(f"*生成时间：{datetime.now(TZ).strftime('%Y-%m-%d %H:%M')}（北京时间）*")
     lines.append(f"*数据来源：{total_in} 条乐评 → 推荐 {total_out} 条*")
 
     return "\n".join(lines)

@@ -19,6 +19,12 @@ import subprocess
 import sys
 from datetime import date, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
+
+# 归档日/页脚统一用北京时间（cron 已改为 Asia/Shanghai 08:10 触发）。
+# 服务器仍是 UTC：date.today() 与 datetime.now() 会取到 UTC 日期/时间，
+# 导致 08:10 触发时把当天报告写进前一天目录、页脚写 00:xx。
+TZ = ZoneInfo("Asia/Shanghai")
 
 # MUSIC_RECORD_ROOT 仅供测试沙箱覆盖；生产默认不变。
 ROOT = Path(os.environ.get("MUSIC_RECORD_ROOT", "/home/liyifan/music-record"))
@@ -78,19 +84,21 @@ def git_pull() -> None:
         _log("git pull 失败，继续用磁盘上的代码出货。")
 
 
-def scrape_rss(date_dir: Path, days: str) -> None:
+def scrape_rss(date_dir: Path, days: str, ref_date: date | None = None) -> None:
     date_dir.mkdir(parents=True, exist_ok=True)
-    run(
-        [
-            sys.executable,
-            str(BIN / "fast-rss-scrape.py"),
-            "--days",
-            days,
-            "-o",
-            str(date_dir / "rss_merged.json"),
-        ],
-        timeout=3600,
-    )
+    cmd = [
+        sys.executable,
+        str(BIN / "fast-rss-scrape.py"),
+        "--days",
+        days,
+        "-o",
+        str(date_dir / "rss_merged.json"),
+    ]
+    # 透传基准日：fast-rss-scrape.py 缺省用 datetime.now(timezone.utc).date()，
+    # 服务器是 UTC，08:10 北京触发时该值比归档日早一天，抓取窗口整体错位。
+    if ref_date is not None:
+        cmd += ["--date", ref_date.isoformat()]
+    run(cmd, timeout=3600)
 
 
 def scrape_html(date_dir: Path, days: str) -> None:
@@ -171,7 +179,7 @@ def write_report(d: date, date_dir: Path, items: list) -> Path:
         md = (
             f"# 🎵 每日音乐推荐 — {d.isoformat()}\n\n"
             "共整理 0 条乐评，筛选 0 条推荐。\n\n"
-            f"*生成时间：{datetime.now().strftime('%Y-%m-%d %H:%M')}*\n"
+            f"*生成时间：{datetime.now(TZ).strftime('%Y-%m-%d %H:%M')}（北京时间）*\n"
             "*数据来源：0 条乐评 → 推荐 0 条*\n"
         )
         out.write_text(md, encoding="utf-8")
@@ -595,7 +603,7 @@ def main() -> int:
     lock_fd = acquire_lock()
     try:
         os.chdir(ROOT)
-        d = date.fromisoformat(args.date) if args.date else date.today()
+        d = date.fromisoformat(args.date) if args.date else datetime.now(TZ).date()
         date_dir = date_dir_for(d)
         date_dir.mkdir(parents=True, exist_ok=True)
 
@@ -630,7 +638,7 @@ def main() -> int:
             git_pull()
 
             if not args.skip_scrape:
-                scrape_rss(date_dir, args.days)
+                scrape_rss(date_dir, args.days, d)
                 scrape_html(date_dir, args.days)
 
             n_raw = merge(date_dir)
