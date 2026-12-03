@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """music-daily-recs 出货管道。无 LLM，无 Kanban AND 门。
 
-04:00 cron (no_agent) 跑整条：
+08:10（Asia/Shanghai）cron 跑整条：
   RSS → HTML → merge → 评分 → 报告 → git push → 末尾 spawn 5 个 Camoufox worker
 
-07:00 watchdog 复用本脚本：缺报告就出货；尾巴 JSON 后到了就再 merge 补 push。
+增量/watchdog 复用本脚本：缺报告就出货；尾巴 JSON 后到了就再 merge 补 push。
 
 出货不依赖任何 worker complete。Boomkat / JazzTokyo 失败不得挡住当天报告。
 """
