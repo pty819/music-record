@@ -93,6 +93,7 @@ def build_item(entry):
         return None
     artist, album = split_title(title)
     return {
+        "title": title,
         "album": album,
         "artist": artist,
         "score": None,

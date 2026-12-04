@@ -150,6 +150,7 @@ def scrape(ref_date, days=1.5, max_workers=8):
         if art.get("genre") and art["genre"] not in tags_str:
             tags_str = art["genre"] + " " + tags_str
         return {
+            "title": title,
             "album": album,
             "artist": artist,
             "score": None,

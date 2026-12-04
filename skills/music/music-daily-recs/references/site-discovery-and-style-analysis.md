@@ -106,7 +106,7 @@ print(len(f.entries), '条 |',
       int(statistics.median(lens)) if lens else 0, '中位摘要字符')"
 ```
 
-⚠️ **RSS 条目 schema 里没有 `title` 字段，标题落在 `album`。** 拿 `it['title']` 断言会得到空值，看起来像抓取失败，其实是字段名不存在。
+⚠️ **RSS 条目的 `title` 是原始标题（v2 起），`album` / `artist` 只是按「艺人 — 专辑」猜的线索。** 验证新站时断言 `it['title']` 非空、`it['body']` 有正文；`album` 为空不一定是抓取失败。
 
 ⚠️ **摘要中位长度 <400 字的 feed，先测详情页正文再下结论。** 短 feed + 长详情页（实测有 272 字 feed 对应 2.4 万字详情页）照样值得接；短 feed + 详情页也是空壳（事件列表、JS 骨架）才是真拒绝。只看 feed 摘要长度会错杀前者。
 

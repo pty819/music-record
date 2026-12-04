@@ -187,6 +187,7 @@ def extract_card(container, seen_urls, cutoff, items):
         album = article_title
 
     items.append({
+        "title": article_title,
         "album": album,
         "artist": artist,
         "score": None,

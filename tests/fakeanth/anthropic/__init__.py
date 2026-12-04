@@ -1,40 +1,109 @@
-"""Fake anthropic SDK for tests: deterministic scores, every call logged.
+"""假的 anthropic SDK：不联网。按 prompt 里的文章 URL 回放 tests/fixtures/llm/ 下录制的真实响应。
 
-FAKE_MODE=ok (default) → score 3..10 from md5(prompt); allfail → raise.
-FAKE_LOG=path → one line appended per messages.create call.
+给端到端测试（tests/test_pipeline_e2e.py）用：把 daily_pipeline.py 当子进程跑起来，
+provider_failover.py `import anthropic` 时拿到的是这个模块（靠 PYTHONPATH）。
+
+环境变量：
+  FAKE_ANTHROPIC_LOG   每次调用追加一行 JSON：{url, max_tokens, part, result}
+  FAKE_ANTHROPIC_MODE  recorded         没有录制响应的文章 → 返回一条通用的"新闻"响应（默认）
+                       quota            一律抛真实的 429 文本（Token Plan 用量上限）——配额类错误，
+                                        provider_failover 不重试、直接切换，所以每篇只调一次
+                       allfail          一律抛网络错误（会走完 RETRIES 次重试，慢；只在小样本上用）
+                       fail-unrecorded  有录制的照常回放，没录制的抛 429
+  FAKE_ANTHROPIC_SLEEP 每次调用前睡几秒（测 flock）
 """
 import hashlib
 import json
 import os
+import re
+import time
+from pathlib import Path
+
+FIX_LLM = Path(__file__).resolve().parents[2] / "fixtures" / "llm"      # tests/fixtures/llm
+_URL_RE = re.compile(r"^链接: (\S+)$", re.M)
+_TITLE_RE = re.compile(r"^标题: (.+)$", re.M)
+_PART_RE = re.compile(r"这是长文章的第 (\d+)/(\d+) 段")
+
+# 2026-12-04 实测的 MiniMax 429 原文
+QUOTA_429 = ("Error code: 429 - {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': "
+             "'已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)'}}")
 
 
-class _Blk:
-    type = "text"
+class _Block:
+    def __init__(self, type_, text=""):
+        self.type = type_
+        self.text = text
 
-    def __init__(self, t):
-        self.text = t
+
+class _Details:
+    def __init__(self, thinking_tokens):
+        self.thinking_tokens = thinking_tokens
 
 
-class _Msg:
-    def __init__(self, t):
-        self.content = [_Blk(t)]
+class _Usage:
+    def __init__(self, input_tokens, output_tokens, thinking_tokens):
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.cache_read_input_tokens = 0
+        self.output_tokens_details = _Details(thinking_tokens)
+
+
+class _Message:
+    """和真 SDK 的 Message 用到的属性一致：content / stop_reason / usage。"""
+
+    def __init__(self, raw):
+        self.id = "fake"
+        self.content = [_Block("thinking"), _Block("text", raw)]
+        self.stop_reason = "end_turn"
+        self.usage = _Usage(49 + 2176, 1500 + len(raw) // 2, 1000)
+
+    def model_dump(self):
+        return {"stop_reason": self.stop_reason, "content": [{"type": b.type, "text": b.text} for b in self.content]}
+
+
+def recording_for(url: str):
+    path = FIX_LLM / (hashlib.sha1(url.encode("utf-8")).hexdigest()[:16] + ".json")
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 class _Messages:
     def create(self, model, max_tokens, messages, **kw):
-        # 2026-10-18: temperature 改成可选并吞进 **kw。provider_failover 已删掉
-        # 这个入参（SDK >=1.0 已把它移出 messages.create 签名），而本假 SDK 之前
-        # 把它写成必填，于是每个测试用例都以 TypeError 失败、FAKE_LOG 永远为空。
         prompt = messages[0]["content"]
-        with open(os.environ.get("FAKE_LOG", "/tmp/fake_anthropic_calls.log"), "a") as f:
-            f.write("call\n")
-        if os.environ.get("FAKE_MODE", "ok") == "allfail":
-            raise Exception("Connection error.")
-        h = int(hashlib.md5(prompt.encode()).hexdigest(), 16)
-        return _Msg(json.dumps({"total_score": 3 + h % 8, "genre": "test / fake",
-                                "cn_summary": "测试摘要"}, ensure_ascii=False))
+        m = _URL_RE.search(prompt)
+        url = m.group(1) if m else ""
+        t = _TITLE_RE.search(prompt)
+        title = t.group(1) if t else ""
+        p = _PART_RE.search(prompt)
+        part = int(p.group(1)) if p else 1
+        mode = os.environ.get("FAKE_ANTHROPIC_MODE", "recorded")
+        time.sleep(float(os.environ.get("FAKE_ANTHROPIC_SLEEP", "0") or 0))
+
+        raw, result = None, "ok"
+        rec = recording_for(url) if url else None
+        if rec is not None:
+            chunks = rec.get("chunks") or []
+            raw = chunks[part - 1].get("raw") if part <= len(chunks) else None
+        if mode == "allfail":
+            raise RuntimeError("Connection error.")
+        if mode == "quota" or (mode == "fail-unrecorded" and raw is None):
+            result = "quota"
+        elif raw is None:
+            raw = json.dumps({"kind": "news", "article_summary": f"（测试替身：{title or url} 没有真实录制响应）",
+                              "releases": []}, ensure_ascii=False)
+            result = "generic"
+        with open(os.environ.get("FAKE_ANTHROPIC_LOG", "/tmp/fake_anthropic_calls.log"), "a", encoding="utf-8") as f:
+            f.write(json.dumps({"url": url, "max_tokens": max_tokens, "part": part, "result": result},
+                               ensure_ascii=False) + "\n")
+        if result == "quota":
+            raise RuntimeError(QUOTA_429)
+        return _Message(raw)
 
 
 class Anthropic:
-    def __init__(self, **kw):
+    def __init__(self, api_key=None, base_url=None, timeout=None, **kw):
         self.messages = _Messages()

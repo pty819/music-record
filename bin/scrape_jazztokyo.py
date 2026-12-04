@@ -385,6 +385,7 @@ def main() -> int:
                 album = head
         excerpt = re.sub(r"\s+", " ", body)[:500].strip()
         items.append({
+            "title": c["title"],
             "album": album,
             "artist": artist,
             "score": None,

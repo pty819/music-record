@@ -485,6 +485,7 @@ def main():
             score = None
 
             item = {
+                "title": title,
                 "album": album,
                 "artist": artist,
                 "score": score,

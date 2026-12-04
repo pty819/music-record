@@ -1,4 +1,5 @@
 # 安装版 skill ↔ GitHub 仓库：两棵树的职责与同步方向
+⚠️ **`sites.json` 不在同步范围内**（同步脚本只看 `SKILL.md`、`references/*.md`、`bin/*.py`）。安装版那份是给 agent 查阅用的副本，母版是仓库的 `data/sites.json`（站点表生成器和管道都读它）；改完站点要手动 `cp data/sites.json ~/.hermes/skills/music/music-daily-recs/sites.json`。2026-12-04 实测：安装版副本多一条已删除的 `wild_city`。
 
 ## 两棵树，各自的母版不同
 

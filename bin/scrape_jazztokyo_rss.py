@@ -22,6 +22,11 @@ import sys
 import urllib.parse
 from datetime import datetime, timezone, timedelta
 
+# 默认输出目录用的日期（YYYY/MM/YYYY-MM-DD，北京时间；服务器是 UTC）。
+# 原来这些默认值写死成 2026/06 的某一天，手动跑会把文件写进半年前的日期目录。
+_BJ_OUT_DATE = datetime.now(timezone(timedelta(hours=8))).strftime("%Y/%m/%Y-%m-%d")
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 SITE_BASE = "https://jazztokyo.org"
 SITE_ID = "jazztokyo"
 SOURCE = "JazzTokyo"
@@ -211,7 +216,7 @@ def main():
     ap.add_argument("--days", type=float, default=1.5)
     ap.add_argument("--out-dir", type=str,
                     default=os.environ.get("HERMES_KANBAN_WORKSPACE",
-                                           "/home/liyifan/music-record/2026/06/2026-06-18"))
+                                           os.path.join(_REPO, _BJ_OUT_DATE)))
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -283,6 +288,7 @@ def main():
 
         excerpt = body_text[:500] if body_text else ""
         item = {
+            "title": title,
             "album": album,
             "artist": artist,
             "score": None,

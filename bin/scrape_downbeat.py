@@ -354,6 +354,8 @@ def extract_item(article_el, seen_urls):
         album = "[Unknown]"
 
     return {
+        # 列表页的标题是艺人名，专辑名在 subhead 里：同样没有整行标题
+        "title": artist if album == "[Unknown]" else f"{artist} — {album}",
         "album": album,
         "artist": artist,
         "reviewer": reviewer,

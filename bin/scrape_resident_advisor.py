@@ -94,6 +94,7 @@ def main():
         url = f"{BASE}{r['contentUrl']}" if r.get("contentUrl") else ""
 
         items.append({
+            "title": title,
             "album": album.strip(),
             "artist": artist.strip(),
             "score": None,

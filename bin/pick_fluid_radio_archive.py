@@ -11,13 +11,13 @@ pick_fluid_radio_archive.py — 从 fluid_radio_archive.json 随机抽 N 条作�
 
 设计原则：
   - 抽过的条目标记日期 → 不重复推送（除非所有都抽过，则 reset 最早）
-  - 输出走 stdout，可直接 pipe 进 merge_scraped.py
-  - 调用方：fast-rss-scrape.py 之后、merge_scraped.py 之前
+  - 调用方：fast-rss-scrape.py 的 _pick_from_archive() 把它当子进程跑，输出并进 rss_merged.json
+    （v1 时还要经 merge_scraped.py 合并；v2 由 rec_ingest 直接读 rss_merged.json + *_reviews.json）
+  - 条目带 title（「艺人 — 专辑」，存档里没有时补上）—— v2 的抓取器产出契约
 
 用法:
   python3 bin/pick_fluid_radio_archive.py -o $DATE_DIR/fluid_radio_picks.json
   python3 bin/pick_fluid_radio_archive.py -n 5   # 抽 5 条
-  cat picks.json | python3 bin/merge_scraped.py ...   # pipe
 """
 import argparse
 import json
@@ -25,11 +25,13 @@ import random
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 ARCHIVE_FILE = Path(__file__).resolve().parent.parent / "data" / "fluid_radio_archive.json"
 SITE_ID = "fluid_radio"
 SOURCE = "Fluid Radio"
-TODAY = date.today().isoformat()
+# 按北京日期记「今天」：管道的日期口径是北京时间，服务器本地时区不一定是
+TODAY = datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
 
 
 def load_archive():
@@ -68,6 +70,10 @@ def pick(archive, n=3, seed=None):
         it["_last_picked_date"] = TODAY
         # 深拷贝（去掉内部字段）→ 输出干净 items
         clean = {k: v for k, v in it.items() if not k.startswith("_")}
+        # 存档里艺人、专辑是结构化的两个字段，没有整行标题：按"艺人 — 专辑"拼一个，
+        # 和其他抓取器的产物保持同一套字段（下游按 title 列资讯、判断文章类型）。
+        if not clean.get("title"):
+            clean["title"] = " — ".join(x for x in (it.get("artist"), it.get("album")) if x)
         output_items.append(clean)
         chosen_urls.add(it["url"])
 

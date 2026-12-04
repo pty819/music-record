@@ -167,6 +167,7 @@ def extract_reviews_from_html(html: str, cutoff) -> list:
             body = ""
 
         reviews.append({
+            "title": raw_title,
             "album": album.strip() if album else raw_title,
             "artist": artist,
             "score": None,

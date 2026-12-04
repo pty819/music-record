@@ -293,6 +293,7 @@ def main():
 
         artist, album = split_artist_album(c["title"])
         items.append({
+            "title": c["title"],
             "album": album,
             "artist": artist,
             "score": score,

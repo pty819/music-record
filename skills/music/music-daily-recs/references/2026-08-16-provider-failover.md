@@ -1,5 +1,9 @@
 # 2026-08-16 Provider Failover 多模型容错
 
+> ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
+> 主模型已换成 **MiniMax-M4**（2026-12-04，用户指定）。M4 是推理模型且不允许关思考，输出预算 8192 → 触顶 ×4 → 上限 32768；到顶仍截断时返回残缺正文由 `rec_llm` 打捞。现行说明见 `SKILL.md` 的「LLM provider」。
+> 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
+
 > ⚠️ **2026-10-09 更新：Ark 备 provider 已删除。** 火山 Ark CodingPlan 订阅过期，
 > API 返回 `InvalidSubscription` / HTTP 400。2026-10-04~10-09 连续六天
 > `ark.ok = 0`（每天 fail 9~60 次），熔断切过去就是死路，形成无效重试。

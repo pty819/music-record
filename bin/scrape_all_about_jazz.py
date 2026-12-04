@@ -318,6 +318,8 @@ def main():
                 continue
 
             kept.append({
+                # 列表页是结构化的（艺人、专辑各占一个字段），没有整行标题：按"艺人 — 专辑"拼，不要留空
+                "title": f"{artist} — {album}" if artist and album else (album or artist),
                 "album": album,
                 "artist": artist,
                 "score": score,

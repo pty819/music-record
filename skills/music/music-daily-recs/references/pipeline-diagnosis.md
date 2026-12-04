@@ -1,5 +1,9 @@
 # Pipeline Diagnosis — Stuck/Broken Pipeline Debugging
 
+> ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
+> v2 的 `processed.json` 是 `meta.schema == 2`：没有 `items` / `total_score` / `_score_error`，改为 `articles` + `meta.error_keys` / `partial_keys` / `meta.llm`。诊断「抽取全灭」看 `error_keys` 和每篇的 `errors` 字段。
+> 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
+
 **核心原则**：怀疑 → 验证 → 再怀疑 → 再验证。不要靠分析猜测，先拿数据。
 
 ⚠️ **出货路径已经不是 kanban 流水线了。** 当前出货 = 纯脚本管道（`bin/daily_pipeline.py` → RSS/HTML 抓取 → 评分 → 报告 → git push），**kanban + Verifier + Synthesizer 只存在于探索层**。所以：

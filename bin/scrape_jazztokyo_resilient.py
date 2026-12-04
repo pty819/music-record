@@ -23,6 +23,11 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timezone, timedelta
 
+# 默认输出目录用的日期（YYYY/MM/YYYY-MM-DD，北京时间；服务器是 UTC）。
+# 原来这些默认值写死成 2026/06 的某一天，手动跑会把文件写进半年前的日期目录。
+_BJ_OUT_DATE = datetime.now(timezone(timedelta(hours=8))).strftime("%Y/%m/%Y-%m-%d")
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 # ── Configuration ──────────────────────────────────────────────────────
 CAMOFOX_BASE = "http://127.0.0.1:9377"
 CAMOFOX_API_KEY = os.environ.get("CAMOFOX_API_KEY", "")
@@ -332,7 +337,7 @@ def main():
     ap.add_argument("--days", type=float, default=1.5)
     ap.add_argument("--out-dir", type=str,
                     default=os.environ.get("HERMES_KANBAN_WORKSPACE",
-                                           "/home/liyifan/music-record/2026/06/2026-06-21"))
+                                           os.path.join(_REPO, _BJ_OUT_DATE)))
     ap.add_argument("--max-pages", type=int, default=2)
     ap.add_argument("--max-articles", type=int, default=30)
     args = ap.parse_args()
@@ -402,6 +407,7 @@ def main():
         excerpt = art["body"][:500].replace("\n", " ") if art["body"] else ""
 
         item = {
+            "title": art["title"],
             "album": album,
             "artist": artist,
             "score": None,

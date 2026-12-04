@@ -1,5 +1,9 @@
 # 2026-08-15 Fluid Radio archive_pick 改造
 
+> ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
+> `pick_fluid_radio_archive.py` 现在会给每条补 `title`（「艺人 — 专辑」）。archive_pick 机制不变。
+> 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
+
 ## 背景
 
 Fluid Radio（fluid-radio.co.uk）是英国 ambient / drone / electroacoustic

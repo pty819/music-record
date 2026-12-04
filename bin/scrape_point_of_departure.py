@@ -691,7 +691,7 @@ def non_music(artist: str, album: str, body: str) -> bool:
 # ── Item builder ───────────────────────────────────────────────────────
 def build_item(*, url: str, item_type: str, artist: str, album: str,
                label: str, reviewer: str, body: str,
-               pub_date: str) -> dict | None:
+               pub_date: str, title: str = "") -> dict | None:
     """Assemble a standardized JSON item. Returns None if non-music."""
     # album/artist/label are extracted from innerHTML by regex tag-stripping,
     # which leaves HTML entities behind (e.g. "Roots &amp; Byways").
@@ -706,6 +706,8 @@ def build_item(*, url: str, item_type: str, artist: str, album: str,
 
     excerpt = body[:500]
     return {
+        # 页面的原始标题。合集页会被拆成多条共用 URL 的条目，接入层按 URL 合并时靠它认出这是同一篇
+        "title": html_mod.unescape(title).strip(),
         "album": album,
         "artist": artist,
         "score": None,
@@ -932,7 +934,7 @@ def main() -> None:
                         artist=parsed["artist"], album=parsed["album"],
                         label=parsed["label"], reviewer=parsed["reviewer"],
                         body=parsed["body"],
-                        pub_date=pub_date,
+                        pub_date=pub_date, title=title,
                     )
                     if item:
                         all_items.append(item)
@@ -944,7 +946,7 @@ def main() -> None:
                             artist=r["artist"], album=r["album"],
                             label=r["label"], reviewer=r["reviewer"],
                             body=r["body"],
-                            pub_date=pub_date,
+                            pub_date=pub_date, title=title,
                         )
                         if item:
                             all_items.append(item)
@@ -955,7 +957,7 @@ def main() -> None:
                     artist=parsed["artist"], album=parsed["album"],
                     label=parsed["label"], reviewer=parsed["reviewer"],
                     body=parsed["body"],
-                    pub_date=pub_date,
+                    pub_date=pub_date, title=title,
                 )
                 if item:
                     all_items.append(item)
@@ -967,7 +969,7 @@ def main() -> None:
                     artist=parsed["artist"], album=parsed["album"],
                     label=parsed["label"], reviewer=parsed["reviewer"],
                     body=parsed["body"],
-                    pub_date=pub_date,
+                    pub_date=pub_date, title=title,
                 )
                 if item:
                     all_items.append(item)

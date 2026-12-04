@@ -1,5 +1,9 @@
 # Scrape Script CLI Args Matrix
 
+> ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
+> v2 起每个抓取器的产物必须带 `title`（文章原始标题，一字不改；一个 URL 只出一条）。本文的 CLI 参数矩阵仍然有效。
+> 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
+
 > Created 2026-06-08 after user caught SKILL.md Step 3 hardcoding `--days 1.5` for all scripts, but `scrape_songlines.py` doesn't support `--days`. Step 3 must auto-detect per-script args.
 >
 > **Last expanded 2026-06-08 (same day, later)** after user requested full `bin/scrape_*.py` (20 scripts) verification at 1.5-day window. Found 6 real bugs that need fixing or working around.

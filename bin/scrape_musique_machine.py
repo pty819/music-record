@@ -269,6 +269,7 @@ def main():
             artist, album = extract_artist_album(title)
 
             items.append({
+                "title": title,
                 "album": album,
                 "artist": artist,
                 "score": score,

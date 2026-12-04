@@ -1,5 +1,9 @@
 # Point of Departure — Feature Article Album Name Issue
 
+> ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
+> v2 起报告里不会再出现 `### 未知专辑`：抓取器保留原始标题，艺人 / 专辑由 LLM 从正文抽。Point of Departure 的合集页被它自己的抓取器拆成多条共用 URL 的条目时，接入层按 URL 并回一篇。
+> 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
+
 ## Symptom
 
 Daily recommendations show `### 未知专辑` (Unknown Album) for Point of Departure items sourced from feature/column/interview pages (PageOne, Hanes, Henkin, Ezz-thetics), while Moment's Notice review items display correct album names.

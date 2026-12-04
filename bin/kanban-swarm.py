@@ -15,14 +15,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-from datetime import date
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 SITES_FILE = str(Path(__file__).resolve().parent.parent / "data" / "sites.json")
-OUTPUT_DIR = "/home/liyifan/music-record/2026"
-TODAY = date.today()
+REPO = Path(__file__).resolve().parent.parent
+# 日期按北京时间算，年份目录不写死（服务器是 UTC；写死 /2026/ 到 2027 年会把文件写错目录）。
+TODAY = datetime.now(ZoneInfo("Asia/Shanghai")).date()
 DATE = TODAY.strftime("%Y-%m-%d")
 MONTH = TODAY.strftime("%m")
 
@@ -151,8 +153,8 @@ def build_scraper_body(site, date_dir):
     if rss_url:
         rss_check_block = f"""\
 0. RSS 优先检查（必做）→ 命中直接退出：
-   curl -fsS --max-time 10 {rss_url} | python3 bin/fast-rss-scrape.py --days 1.5 --site {sid} -
-   如果该 feed 里有 ≥1 条近 36h 文章 → 把 JSON 写到 {out_file}，跳过浏览器
+   cd {REPO} && python3 bin/fast-rss-scrape.py --days 1.5 --site {sid} -o {out_file}
+   如果写出的 JSON 里有 ≥1 条近 36h 文章 → 跳过浏览器（这个站已经走 RSS 层，不需要 Camofox）
    如果 feed 空/超时/出错 → 继续 Step 1 浏览器
 """
 
@@ -178,7 +180,7 @@ RSS: {rss_url or "(none)"}
 - RSS 优先：先 curl + feedparser，有近期条目就不开浏览器
 - Cookie 墙：navigate 后点击 Accept/Agree
 - 非音乐过滤：跳过 (BLU-RAY)/(UHD)/(VOD)/(DVD)
-- 特稿/访谈 → type: feature, score: null
+- 特稿/访谈照常抓：下游按正文判断文章类型，不要在这里猜
 - Paywall/CF → 走空结果协议，不要 kanban_block
 - 禁止 kanban_block。任何结局都必须 kanban_complete。
 
@@ -196,7 +198,7 @@ RSS: {rss_url or "(none)"}
 ━━━━━━━━━━━━━━━━
 1. Camofox 浏览器访问列表页，只翻前 2 页
 2. Cookie 墙 → 检查并点击 Accept/Agree，等 1 秒
-3. 提取：album, artist, score, url, source, pub_date, excerpt, body, site_id, crawl_status, type
+3. 提取：title, url, source, pub_date, excerpt, body, site_id, crawl_status（album / artist 可选）
 4. 36 小时外停止翻页
 5. 非音乐过滤：跳过含 (BLU-RAY)/(UHD)/(VOD)/(DVD) 条目
 6. 写入 {out_file}（0 条也必须写 {{meta, items:[]}}）
@@ -207,11 +209,13 @@ RSS: {rss_url or "(none)"}
 写入 {out_file}，JSON 格式：
 {{"meta": {{"total": N, "scraped_at": "...", "cutoff_date": "36h前"}},
   "items": [
-    {{ "album", "artist", "score", "url", "source", "pub_date", "tags", "excerpt", "body", "site_id", "crawl_status", "type" }}
+    {{ "title", "url", "source", "pub_date", "tags", "excerpt", "body", "site_id", "crawl_status", "album", "artist" }}
   ]
 }}
-type: "review" | "feature" | "tracklist"
-❗ 必须包含 body 字段（全文正文，不截断）
+title   文章的原始标题，一字不改（必填）。不要在这里拆艺人 / 专辑，不要改写成"艺人 — 专辑"。
+album / artist  列表页本来就是分开的两个字段时才填（如 All About Jazz）；拿不准就留空字符串。
+body    全文正文，不截断（必填）。一个页面里评了多张唱片时，body 是整个页面的正文，不要按唱片拆成多条。
+❗ 同一个 URL 只出一条。下游（rec_ingest / rec_llm）负责判断文章类型、拆出每一张被评述的唱片。
 ❗ 必须使用 {{meta, items}} 外包装，不是裸数组
 """
 
@@ -225,7 +229,7 @@ def _swarm_context(root_id: str, goal: str) -> str:
         f"- Swarm root / shared blackboard: `{root_id}`.\n"
         "- Put machine-readable facts in completion metadata.\n"
         "- 禁止 kanban_block。0 条也要写空 JSON 然后 kanban_complete。\n"
-        "- 出货不依赖本任务。daily_pipeline.py 已经/将会独立 merge+评分+push。\n"
+        "- 出货不依赖本任务。daily_pipeline.py 已经/将会独立接入、抽取、出报告、push。\n"
         f"- Goal: {goal.strip()}\n"
     )
 
@@ -358,7 +362,7 @@ def main():
         print(f"✅ Camofox 服务可达 ({base})。Dry run. Pass --confirm to create tasks.")
         sys.exit(0)
 
-    date_dir = f"{OUTPUT_DIR}/{MONTH}/{DATE}"
+    date_dir = str(REPO / TODAY.strftime("%Y") / MONTH / DATE)
     os.makedirs(date_dir, exist_ok=True)
 
     workers = []

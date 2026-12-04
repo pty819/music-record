@@ -14,6 +14,7 @@ Strategy:
   6. Output standardized JSON
 """
 import json
+import os
 import re
 import sys
 import time
@@ -291,6 +292,7 @@ def main():
             artist, album = split_artist_album(title)
 
             kept.append({
+                "title": title,
                 "album": album if album else title,
                 "artist": artist,
                 "score": None,
@@ -352,11 +354,16 @@ def main():
             },
             "items": all_items,
         }
-        output_path = "/home/liyifan/music-record/2026/06/2026-06-10/truth_and_lies_music_reviews.json"
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=2, ensure_ascii=False)
+        # 只在看板 worker 给了工作目录（HERMES_KANBAN_WORKSPACE = 当天的日期目录）时才落盘。
+        # 原来无条件写进写死的 2026/06/2026-06-10/：管道每跑一次就在那里生成一个过期日期目录，
+        # 再被清理脚本删掉。结果本来就打印到 stdout，由 scrape_html_parallel 收。
+        output_path = None
+        if os.environ.get("HERMES_KANBAN_WORKSPACE"):
+            output_path = os.path.join(os.environ["HERMES_KANBAN_WORKSPACE"], "truth_and_lies_music_reviews.json")
+            with open(output_path, "w", encoding="utf-8") as f:
+                json.dump(result, f, indent=2, ensure_ascii=False)
         print(json.dumps(result, indent=2, ensure_ascii=False))
-        sys.stderr.write(f"\nTotal: {len(all_items)} items — written to {output_path}\n")
+        sys.stderr.write(f"\nTotal: {len(all_items)} items" + (f" — written to {output_path}" if output_path else "") + "\n")
 
     finally:
         try:

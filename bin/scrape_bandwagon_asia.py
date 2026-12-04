@@ -332,6 +332,7 @@ def main():
         body = parsed["body"] or ""
 
         items.append({
+            "title": title,
             "album": album,
             "artist": artist,
             "score": None,

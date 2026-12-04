@@ -17,6 +17,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 SCRIPTS = [
     # ── 需要 Chromium 渲染的站：2026-10-18 起从每日出货路径跳过 ──────────────
@@ -53,7 +54,8 @@ SCRIPTS = [
     # 但这 3 站要走真实网络栈 + CF 挑战，单站耗时远高于纯 HTTP 站：
     # mixmag 实测约 15s/篇 × 25 篇 ≈ 375s，所以要单独给 timeout。
     ("scrape_all_about_jazz",         "all_about_jazz",          "stdout", 180),
-    ("scrape_mixmag_asia",            "mixmag_asia",             "stdout", 180),
+    # 2026-12-04 实测：180s 不够——超时被杀（rc=124）时它才抓到第 14/21 篇（约 15s/篇）。给到 480s。
+    ("scrape_mixmag_asia",            "mixmag_asia",             "stdout", 480),
     ("scrape_musique_machine",        "musique_machine",         "stdout", 120),
 ]
 # NOTE: world_music_central 已迁移到 RSS 层（has_rss=True），不走 HTML 层。
@@ -61,9 +63,10 @@ SCRIPTS = [
 
 
 def default_out_dir() -> str:
+    """YYYY/MM/YYYY-MM-DD，按北京时间——服务器是 UTC，不这样做 08:10（北京）的默认值会落到前一天。"""
     ws = os.environ.get("HERMES_KANBAN_WORKSPACE", "/home/liyifan/music-record")
-    now = datetime.now()
-    return f"{ws}/2026/{now.strftime('%m')}/{now.strftime('%Y-%m-%d')}"
+    now = datetime.now(ZoneInfo("Asia/Shanghai"))
+    return f"{ws}/{now.strftime('%Y/%m/%Y-%m-%d')}"
 
 
 def parse_args():

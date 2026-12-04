@@ -1,5 +1,9 @@
 # Fastly「Client Challenge」把 feedparser 的请求挡在门外（2026-10-23）
 
+> ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
+> `merge_scraped.py` 已由 `rec_ingest` 取代，输入文件不变（`rss_merged.json` + `*_reviews.json`）。
+> 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
+
 ## 现象
 
 `bandcamp_daily` 连续 0 条（10-10 起每天都是 0），但站点本身正常更新：

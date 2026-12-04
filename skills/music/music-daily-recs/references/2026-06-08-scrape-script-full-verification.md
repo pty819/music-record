@@ -1,5 +1,9 @@
 # 2026-06-08 Scrape Script 全 20 站验证
 
+> ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
+> 表里的 P0「`scrape_truth_and_lies_music.py` 写死 output_path」已在 v2 修掉（改成只在 `HERMES_KANBAN_WORKSPACE` 存在时落盘）；同类的写死日期目录一共修了 6 个抓取器。
+> 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
+
 > 同一天第二个 overanalysis 案例（第一个见 `2026-06-08-skill-refactor-overanalysis.md`）。这次用户明确要求："挨个验证……是不是支持 1.5 天……都要挨个验证"。
 > 上次错误是"擅自加宽窗口、跑 3 个就交差"——这次修正为"按要求逐个验证、不加宽"。
 

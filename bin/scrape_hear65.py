@@ -231,6 +231,7 @@ def main():
         excerpt = rss_desc[:500] if rss_desc else body[:500]
 
         items.append({
+            "title": title,
             "album": album,
             "artist": artist,
             "score": None,

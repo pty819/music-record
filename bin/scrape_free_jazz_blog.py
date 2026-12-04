@@ -190,6 +190,7 @@ def main():
         artist, album = split_artist_album(title)
 
         items.append({
+            "title": title,
             "album": album if album else title,
             "artist": artist,
             "score": None,

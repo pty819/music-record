@@ -1,5 +1,9 @@
 # merge_scraped.py — 设计文档
 
+> ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
+> v2 起没有 `merge_scraped.py` 了。合并在 `rec_ingest.load_sources()` / `build_articles()` 里做：输入文件不变（`rss_merged.json` + `*_reviews.json`），仍按规范化 URL 合并，但**同一 URL 的多条产物会并成一篇**（合集页被拆成多条时），而不是丢掉后几条；产出也不再写 `scraped_raw.json`。
+> 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
+
 ## 职责
 
 将三路抓取输出合并为一个统一 JSON 文件 `scraped_raw.json`：

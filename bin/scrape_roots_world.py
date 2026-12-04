@@ -374,6 +374,7 @@ def scrape(ref_date, max_pages: int = 1, days: float = 1.5):
         ).strip()
 
         item = {
+            "title": title,
             "album": album,
             "artist": artist,
             "score": None,

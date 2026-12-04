@@ -1,0 +1,110 @@
+# 2026-12-04 文章 → 发行：整条管线的重写记录
+
+v1 的模型是「**一个 URL = 一张专辑**」。v2 改成「**一篇文章 → 它实际评述的 N 张发行**」。这份文件记录为什么改、改成了什么、在真实数据上量到了什么、过程中修掉了哪些 bug、还剩什么没做。现行用法看 `SKILL.md`，这里只留设计与实测。
+
+## 1. v1 的病根（都在仓库上量过）
+
+| 症状 | 根因 |
+|---|---|
+| 报告里同时有「专辑 — 艺人」「艺人 :: 专辑」「整篇文章标题当专辑名」 | 抓取器用正则从标题里猜艺人 / 专辑（`fast-rss-scrape.py:parse_artist_album` 一个函数对 60 个站，HTML 层 20 多个各写各的拆分函数）；产物 schema 里**没有 `title` 字段**，猜错的结果就是唯一的「事实」 |
+| 总结篇 / 榜单被当成一张专辑 | LLM 的输出 schema 只有 `{total_score, genre, cn_summary}`，没有「专辑」这个概念可以表达；`type` 字段写死 `"review"`，从没被读过 |
+| 同一张碟换站点 / 换写法就算新的 | 身份 = URL；跨天账本 `data/music_archive.db` 是用正则解析 markdown 的 `###` 标题行重建的 |
+| 长文只看开头 | `body[:3000]` 硬截断，不续读 |
+
+量化（2026-12-04，192 份日报）：28,510 个 `###` 标题；归档库 12,589 个「专辑」里 64.2% 没有艺人、14.8% 是合集 / 新闻式标题。真实重复的例子：
+
+- `CREDO We The Disconnected (Neo-Prog, 2026)` 在 2026-12-02 的日报里出现了两次（ProgArchives 两个乐评 URL：`id=3333750` 与 `id=3333827`）。
+- `The Sound in San Francisco: Live at Keystone Korner — By Stan Getz` 在 12-02（7/10）和 12-04（6/10）各推了一次，两个 URL 只差一个 `__2773` 后缀——URL 级去重拦不住。
+- 12-02 的 `### Harold Budd :: La Bella Vista`（没有艺人字段），12-04 的抓取里同一篇又出现了。
+
+## 2. v2 的模型
+
+| 概念 | 身份键 | 说明 |
+|---|---|---|
+| 文章 Article | 规范化 URL（`url_norm.item_key`） | 原始 `title`、清洗后的正文、站点标题惯例、抓取器线索（仅供参考） |
+| 发行 Release | `归一化(艺人) ∵ 归一化(专辑)`（`rec_identity.release_key`） | 艺人、专辑、演奏者、厂牌、格式、角色（primary / secondary / mention）、证据、风格、分数、中文简评 |
+
+一次 LLM 调用（每篇 / 每块）：`{"kind", "article_summary", "releases": [...]}`。`kind` ∈ album_review / multi_review / news / interview / feature / live / playlist / non_music。
+
+**三道确定性闸门**（代码，不信模型自述）：① `evidence` 必须在正文里逐字存在（`rec_text.norm_match` 归一化后做子串匹配）；② 找不到证据时艺人 / 专辑至少一个要真的出现在标题或正文里；③ 都不满足 → 丢弃并记进 `dropped`。没给分或没写简评的降级成 `mention`（不丢），`mention` 只在合集类文章里保留，进报告的「合集提及」。
+
+**写法差异的宽容**：`rec_identity.same_key` 在艺人相同、专辑名只是写法不同时视为同一张（真实：the_classic_review 那篇的两段分别写成 `Daphnis et Chloé / Le sacre du printemps` 和 `Ravel: Daphnis et Chloé – Stravinsky: Le sacre du printemps`；分数 7 与 4，合并后取平均 6）。单词专辑名、`Album One / Album Two` 不合并。
+
+**跨日台账不落盘**：`rec_ledger.build_ledger()` 每次从 `recommend/` 重建——有 `.json` 旁车的日子读旁车（身份键、角色、分数），没有的旧日子解析 `###` 标题行。旧日报里没拆出艺人的整行标题，按「艺人 + 专辑」压成同一形式去对，所以 `Harold Budd :: La Bella Vista` 能被 v2 的 `(Harold Budd, La Bella Vista)` 认出来。
+
+**抑制规则**（`rec_render.assemble_day`）：台账里出现过的发行进「此前已推荐过」，除非上次只是合集提及、或上次 ≤ 4 分而这次 ≥ 8 分（后者标 `**再评**`）。
+
+## 3. 模块
+
+```
+抓取产物 ──rec_ingest──▶ 文章 ──rec_ledger──▶ 跳过已推过的
+                          │
+                       rec_llm（唯一调 LLM 的地方，分块 → 逐条校验 → 跨段归并）
+                          │
+                       rec_identity（同日合并）──▶ rec_render ──▶ md + json
+```
+
+`rec_text`（HTML → 保留段落的文本、实体解码、feed 页脚剥离、分块、归一化）、`rec_grammars`（站点标题惯例 + `--probe`）、`provider_failover`（容错、输出预算、token 用量）。
+
+## 4. 在真实数据上量到的
+
+**台账对账**（192 份日报）：12,541 张发行、13,304 个 URL，URL 集合与旧归档库 `appearances` 表**完全一致**（旧库 28,510 条出现记录）。181 个标题的 12-02 + 12-04 两天是 179 张碟（上面那两处重复）。
+
+**2026-12-04 这一天**（`tests/fixtures/day_2026-12-04/` 的真实抓取产物）：8 个来源文件（2 个为空）共 383 条 → 接入后 **361 篇文章**（同一 URL 的多条并成一篇：Point of Departure 的合集页 5 条共用一个 URL，mikiki 每篇在 `html_reviews.json` 里出现两次）；台账挡下 5 篇；**351 篇需要调 LLM**，共 434 个正文块（48 篇多块，最长 11 块）。
+
+**MiniMax-M4 的输出预算**（同一篇 3,355 字符的年度榜单，同一 prompt）：
+
+| 设置 | 结果 |
+|---|---|
+| `max_tokens=8192` | `stop_reason=max_tokens`，`thinking_tokens=8192`，正文 0 字符，104.5 秒 |
+| `thinking.type="disabled"` | HTTP 400：`model "MiniMax-M4" requires adaptive thinking` (2013) |
+| `max_tokens=32768` + `thinking.budget_tokens=4096` | 成功：输出 18,762 token（思考 16,692，预算参数不被理会），6,551 字符，10 张发行，210 秒 |
+
+所以 `provider_failover` 的做法是：8192 起步，`stop_reason=max_tokens` 就 ×4 重试（不占重试次数），上限 32768；到顶仍截断则返回残缺正文 + `note="truncated"`，由 `rec_llm.parse_response` 打捞已完整的条目，并在报告脚注写明。
+
+**兜底 GLM-5.3-Flash**（MiniMax 配额 429 时走这条路，2026-12-04 首次验证）：4 篇样本、6 次调用、输入 12,169 / 输出 28,794 token（思考 23,068）、321 秒；4 篇全部抽对（年度榜单 10 张、日文原名、古典乐评两段并一张），预算加倍触发 1 次。
+
+**测试**：`tests/` 106 个用例约 50 秒全绿。夹具全是真实数据——12-04 的抓取产物、两份旧日报原件、7 份真实 LLM 响应录制（MiniMax-M4）；端到端用例把 `daily_pipeline.py` 当子进程跑在沙箱里（本地 bare origin、假 SDK 按 URL 回放录制）。
+
+**夹具不进仓库**：`pty819/music-record` 是公开仓库，而夹具（1.9 MB）是 82 个站点的文章全文和带全文的 LLM 录制——push 上去就等于替这些刊物公开发布全文，也和仓库自己的策略（raw 抓取产物不进仓库）相悖。所以 `tests/fixtures/` 被 `.gitignore` 排除，只留在 amer1 的 `/home/liyifan/music-record/tests/fixtures/`；没有夹具的机器上读夹具的用例会明确跳过（`conftest._real_fixtures_present`），`test_provider_budget` / `test_rec_grammars` / `test_rec_identity` 三个纯单元测试文件照常跑。夹具的重建方法：抓取产物从当天的 `YYYY/MM/YYYY-MM-DD/` 目录拷贝，LLM 录制用 `rec_llm.py --fixtures --ids … --record tests/fixtures/llm`。
+
+**真实抓取验证**（worktree，输出到临时目录）：RSS 102 条、HTML 155 条，16 个脚本正常；`mixmag_asia` 在 180 秒超时被杀时只抓到 14/21 篇 → 单站超时调到 480 秒。
+
+## 5. 迁移当天改了什么
+
+- **删**：`bin/process_reviews.py`、`bin/generate_report.py`、`bin/merge_scraped.py`、`tests/test_incremental.py`（8 个用例的场景全部移植到 `tests/test_pipeline_e2e.py`）。
+- **抓取器**：26 个 `scrape_*.py` 的产物加 `title`；`fast-rss-scrape.py` 保留原始标题、正文改用 `rec_text.html_to_text`（保留段落、实体全解码）、补上 worker 提示词里引用了却不存在的 `--site`；`kanban-swarm.py` 的 worker 输出格式改成「一个 URL 一条、必带 title」。
+- **接入层**：同一 URL 的多条产物并成一篇（合集页每段的「艺人 — 专辑」写回段首）；旧产物没 `title` 但艺人 / 专辑是分开的两个字段时按 `艺人 — 专辑` 拼（`title_source="fields"`）；`sot_review_<id>` 这种每条一个的 site_id 归一回 `sea_of_tranquility`。
+- **写死的年份**：`prune_raw_data.py`、`scrape_html_parallel.py`、`kanban-swarm.py` 和 6 个抓取器里写死的 `2026` / `2026/06/某天` 全部改成按日期推算（跨年不用再改代码）。
+- **站点表生成器**：`gen_skill_site_table.py` 自 2026-10-27 起一直是坏的（`musique_machine` 同时在 RSS 层和 `SCRIPTS` 里，四层相加 83 ≠ 82，直接 `sys.exit`），所以文档里的「83 站 / 5 个 worker」早就过期。修好后：**82 站 = 60 RSS + 17 HTML（14 纯 HTTP + 3 Camofox）+ 4 Camofox worker + 2 skip**，双轨站单列。
+- **`.gitignore`**：`/2026/` → `/20*/`（锚定仓库根不变，跨年不用改）。
+- **成品保护加了第二条**：origin 上还是 v1 的日报（没有 `.json` 旁车）、而这一轮需要 LLM 的文章里过半没抽到时，不拿残缺的 v2 报告盖它（`daily_pipeline.legacy_report_on_origin` / `_mostly_failed`）。失败原因留在 `processed.json`，`--if-needed` 接着重试，直到不再过半失败才换。新的一天没有旧报告可保护时不受影响：照常出报告、脚注写明"未完成"。
+
+## 6. 过程中发现并修掉的真实 bug
+
+1. **M4 只改了安装版**：早先那次「音乐评分换 M4」改的是安装版 skill 的 `scripts/provider_failover.py`，生产跑的是仓库 `bin/`，两小时后被同步覆盖回 M3.1-Flash。现在仓库母版是 M4。
+2. **`git add` 把必须品和可有可无品放在一起**：`git add <报告> <旁车> data/fluid_radio_archive.json` 里只要归档文件不存在，整条命令 fatal，报告和旁车也加不进去。拆成两次 add，并逐个用 `git ls-files --error-unmatch` 确认。
+3. **「下次运行自动重试」是空话**：`--if-needed` 只在有新尾巴文件时才补货，上一轮抽取失败的文章永远不会被重试。改成 `meta.error_keys` 非空也补货。
+4. **测试和生产共用一把锁**：沙箱跑测试时占着 `/tmp/music-daily-recs.lock`，恰好撞上 08:10 的 cron，那次生产运行会以为「另一条管道正在跑」直接退出。沙箱用自己的锁。
+5. **空正文被静默当成失败**：推理模型把预算全用于思考时，接口返回 200、只有一个空的 thinking 块；旧代码只取 text 块，拿到空串就当失败，日志里什么都没有。现在空正文是带原因的异常，预算自动加倍。
+6. **同一张碟在长文两段里写成两个专辑名** → 漏成两张（`same_key` + `group_by_release`）。
+7. **台账静默为空**：根目录指错时台账是空的，跨日去重整体失效却没有任何提示。现在会打印警告。
+8. **HTTP 错误看不到响应体**：`_call_openai` 直接让 `urllib` 的 `HTTPError` 冒出来，`str(e)` 只有 `HTTP Error 400: Bad Request`——2026-10-09 的事故记录把这条列为头号教训，代码里却一直没改。现在响应体进异常文本（配额判断、`processed.json` 的 `errors`、自检输出都能看到原因）。
+9. **旁车被 `.gitignore` 挡住时 push 成功**：`git add` 打印 "ignored" 但退出码是 0。现在报告或旁车没进 index 就 `SystemExit`。
+
+## 7. 一次事故（如实记录）
+
+2026-12-04 跑端到端测试时，两个用例的沙箱里只放了一个来源文件、没有 `rss_merged.json`。`--if-needed` 于是按「补货」逻辑**真的去抓了全部站点**（RSS + 17 个 HTML 站 + Camofox），两份并发，持续约 9 分钟。发现后：杀掉全部进程、关掉 Camofox 留下的 2 个标签（`activeTabs: 0`）、还原 `data/fluid_radio_archive.json`、删除临时沙箱。产物都落在临时目录，没有碰生产数据，也没有 push。`Sandbox.watchdog()` 现在对「沙箱里必须有 `rss_merged.json`」做硬性断言。
+
+## 8. 已知遗留
+
+- **songlines 的窗口是 ±45 天**（期刊月份粒度，沿用旧实现），不是 1.5 天。靠台账防重复，但它是「严格 1.5 天窗口」的一个破例。
+- **musique_machine 双轨**：RSS 层（截断 300 字的摘要）+ HTML 层（全文）。接入层按 URL 合并、取正文最长的那条。
+- `data/music_archive.db` / `build_archive_db.py` 保留为分析工具（v2 的 `### 专辑 — 艺人` 格式它照样能解析），管道不再依赖它。
+- 安装版 `scripts/provider_failover.py.bak-20261204T000142` 是早先改 M4 时留下的备份，同步脚本不看 `.bak`，留在原地。
+- 没有任何真实录制带 `role=mention` 的输出，所以「合集提及」这条路径只用构造的条目测过。等拿到带列名的真实合集响应（配额恢复后 `rec_llm.py --fixtures --ids tc_year_in_review --record tests/fixtures/llm`）再补一个真实用例。
+- MiniMax Token Plan 在 2026-12-04 白天一直 429（与 hermes 网关共用配额）。M4 每篇的思考 token 上万，是 v1（M3.1-Flash）的数倍；是否长期用 M4 跑全量，由用户决定。
+
+## 9. 回滚
+
+合并前的状态是 `origin/main` 的 `da46aba`（v1）。回滚 = `git revert` 合并提交，或在 main 上 `git reset --hard da46aba && git push --force-with-lease`（后者会重写 main 的历史，需要用户点头）。安装版 skill 的 `scripts/` 由同步脚本从仓库覆盖，仓库回滚后下一次同步（≤ 2 小时）自动跟上；`SKILL.md` 是安装版 → 仓库方向，回滚文档要手动把安装版换回去。

@@ -27,8 +27,13 @@ import time
 import urllib.request
 from datetime import datetime, timezone, timedelta
 
+# 默认输出目录用的日期（YYYY/MM/YYYY-MM-DD，北京时间；服务器是 UTC）。
+# 原来这些默认值写死成 2026/06 的某一天，手动跑会把文件写进半年前的日期目录。
+_BJ_OUT_DATE = datetime.now(timezone(timedelta(hours=8))).strftime("%Y/%m/%Y-%m-%d")
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 BASE = 'https://www.seaoftranquility.org'
-DEFAULT_OUTPUT = '/home/liyifan/music-record/2026/06/2026-06-08'
+DEFAULT_OUTPUT = os.path.join(_REPO, _BJ_OUT_DATE)
 OUTFILE_NAME = 'sea_of_tranquility_reviews.json'
 SOURCE = 'Sea of Tranquility'
 SITE_ID = 'sea_of_tranquility'
@@ -156,6 +161,7 @@ def build_item(rid, title, page, is_new):
     if not artist:
         rtype = 'feature'
     return {
+        'title': title,
         'album': album,
         'artist': artist,
         'score': score,
@@ -165,7 +171,7 @@ def build_item(rid, title, page, is_new):
         'tags': ['new_this_week'] if is_new else [],
         'excerpt': body[:500] if body else '',
         'body': body,
-        'site_id': f'sot_review_{rid}',
+        'site_id': SITE_ID,       # 旧版写成 f'sot_review_{rid}'：一个站被拆成几十个'站'
         'crawl_status': 'ok',
         'type': rtype,
     }

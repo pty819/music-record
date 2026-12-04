@@ -159,6 +159,8 @@ def parse_cards(page_html: str):
         issue_date, pub_date = parse_issue_date(issue_text)
 
         out.append({
+            # 列表页是结构化的（艺人、专辑各占一个字段），没有整行标题：按"艺人 — 专辑"拼，不要留空
+            "title": f"{artist} — {album}" if artist else album,
             "album": album,
             "artist": artist,
             "score": score,
@@ -218,6 +220,7 @@ def main():
     items = []
     for c in candidates:
         items.append({
+            "title": c["title"],
             "album": c["album"],
             "artist": c.get("artist") or "",
             "score": c["score"],

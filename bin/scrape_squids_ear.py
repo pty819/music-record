@@ -236,6 +236,7 @@ def extract_article(html: str, list_info: dict, cutoff) -> dict | None:
                 break
 
     return {
+        "title": raw_title,
         "album": album,
         "artist": artist,
         "score": None,

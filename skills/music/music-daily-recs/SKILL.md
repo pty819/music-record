@@ -1,15 +1,15 @@
 ---
 name: music-daily-recs
-description: 每日巡检 83 个音乐评论站（60 RSS + 17 HTML（14 纯 HTTP + 3 Camofox）+ 5 Camofox worker + 2 skip），脚本全自动出货。评分后清理 <=2 分，报告仅 3-10 分
+description: 每日巡检 82 个音乐评论站（60 RSS + 17 HTML（14 纯 HTTP + 3 Camofox）+ 4 Camofox worker + 2 skip − 1 双轨）。抓取产物先变成"文章"，再由 LLM 从每篇文章里抽出它实际评述的每一张发行；脚本全自动出货，报告仅 3-10 分
 category: music
-cron_job: music-daily-recs / a889d709f680（北京时间 04:00 = UTC `0 20 * * *`，agent 任务）
-cron_watchdog: 07:00 增量补货在本机尚未重建，需要时手动跑 `bin/daily_pipeline.py --if-needed`
+cron_job: music-daily-recs / a889d709f680（北京时间 08:10，Asia/Shanghai，agent 任务，投递微信）
+cron_watchdog: 补货没有独立 cron，需要时手动跑 bin/daily_pipeline.py --if-needed（有失败文章 / 晚到的尾巴文件时才动手）
 author: hermes-agent
-version: 11.8
+version: 12.0
 license: MIT
 created: 2026-05-07
-updated: 2026-11-19
-trigger_condition: cron 每天北京时间 04:00 自动；手动 `python3 bin/daily_pipeline.py`
+updated: 2026-12-04
+trigger_condition: cron 每天北京时间 08:10 自动；手动 `python3 bin/daily_pipeline.py`
 metadata:
   hermes:
     tags: [music-reviews, scraper, aggregator]
@@ -18,88 +18,81 @@ metadata:
 
 # 一句话
 
-83 站。出货全自动、纯脚本，不进 Kanban。3 个 Camofox 站在出货路径上（常驻浏览器服务），其余不起浏览器。没有 Verifier，没有 Synthesizer。Kanban 那 5 个 Camofox worker 只做探索，不挡住货。
+82 站。出货全自动、纯脚本，不进 Kanban；LLM 只在一个地方被调用（`rec_llm.py`）。没有 Verifier，没有 Synthesizer。4 个 Camofox worker 只做探索，不挡住货。
 
 ```
-北京时间 04:00  cron music-daily-recs (a889d709f680, UTC 0 20 * * *)
-         RSS 60 → HTML 17（14 纯 HTTP + 3 Camofox）→ merge → 评分 → 报告 → git push
-         末尾 spawn 5 个 Camofox worker（探索层，失败不挡出货）
-         末尾 prune_raw_data.py 清 3 天前的原始数据
-         agent 随后核对报告落地与 push 是否成功，汇报条数分布
+北京时间 08:10   cron music-daily-recs (a889d709f680)
+                  git pull
+                  RSS 60 → HTML 17（14 纯 HTTP + 3 Camofox）        抓取产物：rss_merged.json + *_reviews.json
+                  接入   rec_ingest      每个网页 = 一篇"文章"（同一 URL 的多条产物并成一篇）
+                  台账   rec_ledger      之前推过的文章直接跳过，不调 LLM
+                  抽取   rec_llm         一篇文章 → 它实际评述的 N 张发行（逐张评分 + 中文简评）+ 代码校验
+                  合并   rec_render      同日多站评同一张 → 一条；此前推过的 → 不进主列表
+                  报告   recommend/YYYY/MM/YYYY-MM-DD.md（给人看）+ 同名 .json（结构化旁车）
+                  git push
+                  末尾 spawn 4 个 Camofox worker（探索层，失败不挡出货）
+                  末尾 prune_raw_data.py 清 3 天前的原始数据
+                  agent 核对报告在 origin/main 的 tree 里，汇报条数分布
 
-04:00 起数小时内  Boomkat / PoD / Wild City / JazzTokyo / musicircus
-         能抓到就写 {site}_reviews.json
-         0 条 / CF / 进程死 → 写空 JSON + kanban_complete
-
-补货（本机暂无 cron，需要时手动）  bin/daily_pipeline.py --if-needed
-         报告不在 origin/main → 跑全量管道
-         报告已在 origin 且尾巴 JSON 后到了 → **增量**：只给新条目评分
-           已推送分数冻结；空尾巴 / 无新条目 → 0 次 LLM、不改报告、不 push
-           新条目全部评分失败 → 报告原样保留、不 push
-         顺手清 music 看板：卡死 complete，其余 archive
+补货              bin/daily_pipeline.py --if-needed
+                  报告不在 origin，或尾巴文件晚到，或上一轮有文章没拿到结果 → 只补缺的那些
+                  已出的结果冻结；没有要补的 → 0 次 LLM、不改报告、不 push
+                  顺手清 music 看板：卡死 complete，其余 archive
 ```
 
-# Cron
+v2（2026-12-04 重写）推翻的是 v1 的"**一个 URL = 一张专辑**"：v1 让抓取器用正则从标题里猜艺人和专辑，LLM 只能对一个已经猜错的条目给分。于是报告里同时出现"专辑 — 艺人"、"艺人 :: 专辑"、整篇文章标题当专辑名，一篇评了 10 张的年度榜单只拿到一个分。现在抓取器保留原始标题，LLM 直接输出"这篇文章评了哪几张碟"，代码再逐条校验。设计、实测数字与迁移记录见 `references/2026-12-04-article-to-release-rewrite.md`。
 
-出货改由本机 Hermes cron 驱动（Pi 已下电，仓库与 cron 都搬到了这台机）。
+# Cron 与时区
+
+⚠️ **这台机是 UTC，用户按北京时间说时间。** 日报按**北京日期**命名：北京时间 D 日 08:10 生成的报告是 `recommend/YYYY/MM/D.md`，**就是**用户要的"今天的推荐"。回答"今天的推荐呢"先看这个文件。`(v1 时代的 cron 在 04:00、按 UTC 日期命名，报告比用户的"今天"晚一天——那个说法已经作废。)`
 
 | 何时（北京时间） | 任务 | 说明 |
 |---|---|---|
-| 04:00 | `music-daily-recs`（job `a889d709f680`） | cron 表达式 `0 20 * * *`。agent 任务：跑 `bin/daily_pipeline.py --days 1.5`，核对报告生成与 push，汇报条数分布。**核对 push 必须查报告在 origin/main 的 tree 里，不能只看 HEAD == origin/main**（见 .gitignore 陷阱） |
-| 手动出货 | `cd /home/liyifan/music-record && PATH="$PWD/.venv/bin:$PATH" python3 bin/daily_pipeline.py` | |
-| 只用已有 JSON | `python3 bin/daily_pipeline.py --skip-scrape --skip-swarm` | |
+| 08:10 | `music-daily-recs`（job `a889d709f680`，`10 8 * * *` Asia/Shanghai） | agent 任务，投递微信。跑 `bin/daily_pipeline.py --date <北京今天> --days 1.5`，核对报告与 push，汇报条数分布 |
+| 每 120 分钟 | `skill-sync-to-github`（job `d129e61e3cc1`，no_agent） | 安装版 skill ↔ 仓库同步，见文末 |
+| 手动出货 | `cd /home/liyifan/music-record && .venv/bin/python3 bin/daily_pipeline.py` | 必须用 venv 的 python（系统 python 没有 feedparser） |
+| 只用已有数据 | `… bin/daily_pipeline.py --skip-scrape --skip-swarm` | |
 | 只派探索 worker | `python3 bin/kanban-swarm.py --confirm` | 无 V/S |
 
-⚠️ **时区换算：这台机是 UTC，用户按北京时间说时间。** `config.yaml` 的 `timezone:` 是空的，调度器按系统时间（UTC）走，所以北京时间 04:00 的 cron 表达式是 `0 20 * * *`。建完必须把换算结果算给用户看并让他确认，别只说「已设定时」：
+建 / 改 cron 后必须把时区换算算给用户看，别只说"已设定时"：
 
 ```bash
 date -u '+UTC %F %T'; TZ=Asia/Shanghai date '+北京 %F %T'
+hermes cron list | grep -i music       # 核对 job 还在、还 enabled
 ```
 
-每日出货依赖这个偏移，差 8 小时就等于不出货或出两次。
+⚠️ **cron 的 agent 必须把管道放到后台跑再等**，前台 `terminal` 调用 420 秒会被工具层掐断（2026-11-22 实测：掐在抓取中途，报告没落地）。用 `terminal(background=True)` + `process_manage` 的 wait 轮询，**不要重复启动第二个实例**（有 flock，第二个会直接退出 0，看起来像跑过了）。抽取阶段的耗时见「LLM provider」。
 
-⚠️ **报告文件名比用户的「今天」晚一天。** `daily_pipeline.py` 用 `date.today()`（本机 UTC 日期）命名报告，而 cron 在北京时间 04:00 跑——北京时间 D 日白天，磁盘上最新的报告是 `recommend/YYYY/MM/(D-1).md`，它**就是**用户要的「今天的推荐」（当天凌晨 04:xx 刚生成）。回答「今天的推荐呢」先看这个文件再下结论，别报「没跑」。仓库 commit 日期同为 UTC，GitHub 上按日期翻历史同样错位一天。**用户已知晓并明确选择不改这个命名**——除非他重新提出，不要主动提改名或改时区的方案。
-
-首次跑完后如果当天有补抓的尾巴文件，手动补一次 `bin/daily_pipeline.py --if-needed` 走增量评分。
+⚠️ **核对 push 不能只比 `HEAD == origin/main`**——`.gitignore` 能让 push 成功而日报根本没进 tree（2026-10-20 真实事故）。判据是报告**和旁车**都在 origin/main 的 tree 里，见「推送呢」一节。
 
 # 站点
 
 <!-- BEGIN GENERATED SITES -->
 <!-- generated by bin/gen_skill_site_table.py from data/sites.json. do not hand-edit. -->
 
-站点分发（**83 站 = 60 RSS + 17 HTML（14 纯 HTTP + 3 Camofox）+ 5 Camofox worker + 2 skip**）。
+站点分发（**82 站 = 60 RSS + 17 HTML（14 纯 HTTP + 3 Camofox）+ 4 Camofox worker + 2 skip − 1 双轨**）。
 名单由 `python3 bin/gen_skill_site_table.py --write` 从 `data/sites.json` + `SCRIPTS` / `get_sites()` 生成，禁止手写增删。
 
-⚠️ **本块里的 HTML 数量与成员是 `SCRIPTS` 的快照。** 加站/删站后要重跑生成器；手改会被下次生成覆盖。
-
-优先级：RSS > HTML > Camofox > skip。每个站只走一层。
-
-⚠️ ** Camofox 有两种身份，别混：** ① 出货层的 3 个 Camofox 站（在 `SCRIPTS` 里，每天跑）；② 探索层的 5 个 Camofox worker（在 `kanban-swarm.py:get_sites()` 里，只探索不出货）。两层用的是同一个 `camofox.service`。
+优先级：RSS > HTML > Camofox worker > skip。每个站只走一层。
 
 | 层 | 数量 | 实现 |
 |---|---|---|
 | RSS | 60 | `fast-rss-scrape.py` — `has_rss=True AND rss_url` 非空 |
-| HTML | 17 | `scrape_html_parallel.py` — `SCRIPTS`（须 = `HTML_SCRIPT_IDS`），其中 14 个纯 HTTP + 3 个 Camofox（all_about_jazz / mixmag_asia / musique_machine） |
-| Camofox | 5 | `kanban-swarm.py:get_sites()` — 仅探索 worker，不在出货路径 |
+| HTML | 17 | `scrape_html_parallel.py` — `SCRIPTS`（须 = `HTML_SCRIPT_IDS`），其中 3 个走 Camofox（all_about_jazz / mixmag_asia / musique_machine），Camofox 站串行 |
+| Camofox worker | 4 | `kanban-swarm.py:get_sites()` — 仅探索 worker，不在出货路径 |
 | skip | 2 | 三层都未覆盖：textura, syrphe |
+
+⚠️ **musique_machine 同时在 RSS 层和 HTML 层**（双轨抓取）。接入层按 URL 合并、取正文最长的那条，不会出重复条目；RSS 那份是截断 300 字的摘要，HTML 那份是全文。
 
 **代码位置**：
 - RSS 筛选：`bin/fast-rss-scrape.py:load_sites()`
-- HTML/Camofox 分配：`bin/kanban-swarm.py:HTML_SCRIPT_IDS` + `get_sites()`
+- HTML / Camofox worker 分配：`bin/kanban-swarm.py:HTML_SCRIPT_IDS` + `get_sites()`
 - ⚠️ `SCRIPTS` 与 `HTML_SCRIPT_IDS` 必须保持一致，否则站点会被双轨抓取（详见 Pitfalls）
 - 站点表再生：`python3 bin/gen_skill_site_table.py --write`
 
 ## 60 RSS
 
-the_wire, the_quietus, a_closer_listen, avant_music_news, bandcamp_daily, igloo_magazine, **fluid_radio (archive_pick)**, icareifyoulisten, jazztimes, sequenza21, van_magazine, **world_music_central (ex-HTML)**, rhythm_passport, progarchives, rest_is_noise_ph, attn_magazine, chain_dlk, hhv_mag, new_music_buff, **truth_and_lies_music (Squarespace RSS)**, jazz_journal, five_against_four, modern_classical_music, the_classic_review, froots, prog_mistress, side_line, post_punk_com, i_die_you_die, peek_a_boo_magazine, noise_not_music, the_noise_beneath_the_snow, can_this_even_be_called_music, the_elite_extremophile, heavy_blog_is_heavy, record_crates_united, arban, hosoda_note, hiroyasu_tangerine, ontomo, freude, mercure_des_arts, cinra, artscape, varelser, ajazznoise, kansai_studies, prtcll, komekyo510, leap250, **musique_machine (ex-Chromium, description 截断 300 字)**
-
-补缺口新增 9 站（dub techno / power electronics / 当代古典 / 心幻 kraut / 自由即兴长文）——实测数据与拒绝名单见 `references/site-discovery-and-style-analysis.md`，接入前不要重测：
-
-**ambient_blog** (AmbientBlog, 周更, 摘要 556 字 / 详情页 1683), **jazz_right_now** (月更, **全文级 13002 字符**), **jazzweekly** (日更, 873 / 详情页 3096), **aquarium_drunkard** (日更, 547 / 详情页 **9239**), **inverted_audio** (日更, 摘要仅 272 / 详情页 **24345**), **noise_receptor** (月更, 全文级 892), **fdu_de** (月更, 1270), **headpress** (周更, 393 / 1144), **classical_music_daily** (日更, 摘要仅 135 / 详情页 6551)
-
-⚠️ **月更站（jazz_right_now / noise_receptor / fdu_de）在 36 小时窗口里必然 0 条，这是正常的。** 验证它们的产出要用 `--days 60` 而不是生产用的 `--days 1.5`，否则会把「月更」误判成「接坏了」。
-
-⚠️ 「摘要短」不等于「不可用」：inverted_audio 摘要 272 字但详情页 24345 字、classical_music_daily 摘要 135 字但详情页 6551 字。RSS 层只取摘要，所以这几个站评分依据确实弱于全文站——接之前要让用户知道质量上限，别当成等价货源。
+the_wire, the_quietus, a_closer_listen, avant_music_news, bandcamp_daily, igloo_magazine, **fluid_radio (archive_pick)**, icareifyoulisten, jazztimes, sequenza21, van_magazine, **world_music_central (ex-HTML)**, rhythm_passport, progarchives, rest_is_noise_ph, attn_magazine, chain_dlk, musique_machine, hhv_mag, new_music_buff, **truth_and_lies_music (Squarespace RSS)**, jazz_journal, five_against_four, modern_classical_music, the_classic_review, froots, prog_mistress, side_line, post_punk_com, i_die_you_die, peek_a_boo_magazine, noise_not_music, the_noise_beneath_the_snow, can_this_even_be_called_music, the_elite_extremophile, heavy_blog_is_heavy, record_crates_united, arban, hosoda_note, hiroyasu_tangerine, ontomo, freude, mercure_des_arts, cinra, artscape, varelser, ajazznoise, kansai_studies, prtcll, komekyo510, leap250, ambient_blog, jazz_right_now, jazzweekly, aquarium_drunkard, inverted_audio, noise_receptor, fdu_de, headpress, classical_music_daily
 
 ## 17 HTML（14 纯 HTTP + 3 Camofox）
 
@@ -107,107 +100,31 @@ the_wire, the_quietus, a_closer_listen, avant_music_news, bandcamp_daily, igloo_
 |---|---|---|
 | bandwagon_asia | scrape_bandwagon_asia.py | 新加坡/东南亚 |
 | dark_entries_be | scrape_dark_entries.py | 暗潮/哥特/工业 |
-| downbeat | scrape_downbeat.py | 爵士。**选择器正常，但 `/reviews` 栏目自 2026-04-18 起无更新**（实测 `--days 400` 才有 12 条）。0 条是站点没发文，不是脚本坏了 |
+| downbeat | scrape_downbeat.py | 爵士。选择器正常，但 `/reviews` 栏目自 2026-04-18 起无更新（实测 `--days 400` 才有 12 条）。0 条是站点没发文，不是脚本坏了 |
 | free_jazz_blog | scrape_free_jazz_blog.py | 自由爵士/先锋 |
 | hear65 | scrape_hear65.py | 新加坡本地 |
 | jazz_trail | scrape_jazz_trail.py | --max-pages 3 控速 |
 | mikiki | scrape_mikiki.py | 日本音乐媒体 |
 | progressor | scrape_progressor.py | 直连 HTTP；月刊，1.5d 窗口经常 0 条。属正常，downbeat 不是 |
 | resident_advisor | scrape_resident_advisor.py | Cloudflare |
-| roots_world | scrape_roots_world.py | curl 直连 |
+| roots_world | scrape_roots_world.py | curl 直连；站点不标日期（pub_date 为空） |
 | sea_of_tranquility | scrape_sea_of_tranquility.py | urllib 直连，早停 5 条 |
-| songlines | scrape_songlines.py | 180s timeout；详情页 paywall |
+| songlines | scrape_songlines.py | 180s timeout；详情页 paywall。日期是期刊月份，窗口 ±45 天（已知例外，靠台账防重复） |
 | squids_ear | scrape_squids_ear.py | squidco.com/ear/；依赖 amer1 出口 |
 | strangely_isolated_place | scrape_strangely_isolated_place.py | urllib 优先 |
-| all_about_jazz | scrape_all_about_jazz.py | **Camofox**。CF 站；日期在 `.data-row-content` 里（`span.small` 已不存在） |
-| mixmag_asia | scrape_mixmag_asia.py | **Camofox**。列表页无日期，文章在 `/read/` `/feature/` 路径下 |
-| musique_machine | scrape_musique_machine.py | **Camofox**。已有 RSS，HTML 层是冗余覆盖 |
+| all_about_jazz | scrape_all_about_jazz.py | **Camofox**。CF 站；列表页的专辑名在 h4、艺人是紧随的文本节点，日期在 `.data-row-content` 里（`span.small` 已不存在） |
+| mixmag_asia | scrape_mixmag_asia.py | **Camofox**。列表页无日期，文章在 `/read/` `/feature/` 路径下；约 15s/篇，单站超时 480s（2026-12-04 实测 180s 不够） |
+| musique_machine | scrape_musique_machine.py | **Camofox**。已有 RSS，HTML 层是冗余覆盖；电影/音乐混合 |
 
-### 出货路径的浏览器用量
+## 4 Camofox（常驻服务，用 `bin/camofox_client.py` 走 Camoufox Firefox）
 
-`SCRIPTS` 现有 17 个条目：**14 个纯 HTTP + 3 个 Camofox**（all_about_jazz / mixmag_asia / musique_machine）。本机只有 1.6GB，浏览器层（Camofox = Firefox 内核，常驻约 600MB）扛不住**并发**拉起多个实例 —— 所以 Camofox 站必须串行（见下）。Camofox 是**常驻服务**（一个实例服务所有站），不是每脚本拉一个，这是它比旧 Chromium/CDP 方案更省内存的原因。
-
-**Camofox 站的条目算在 HTML 层里，不是单独一层。** `scrape_html_parallel.py` 把 17 个脚本写进同一个 `html_reviews.json`（`meta.sources = 17`），`merge_scraped.py` 只按文件名分 RSS 和 HTML 两类。所以汇报抓取量时：
-
-- 「HTML 层 N 条」**已经包含** Camofox 站的条目
-- 条目级别**没有**「走没走浏览器」的标记（字段只有 `source` 站名），要区分只能靠站名白名单
-- 典型构成：RSS 120 + HTML 85（其中 Camofox 站 ~28）= 合并去重后 200
-
-被问「Camoufox 算在 HTML 里面了吗」时直接答「是，在 HTML 层里」，并把 Camofox 那几站单独点出来。
-
-曾经有 4 个条目走浏览器（all_about_jazz / downbeat / mixmag_asia / musique_machine），其中 **downbeat 实际是 HTTP 优先、浏览器只做 curl 失败后的 fallback**，所以留着无害；另 3 个曾从 `SCRIPTS` 移除。**2026-10-27 已恢复**——移除它们的老理由（「单个 Chromium 站会拉起 ~74 个子进程、RSS 冲到 935MB、OOM killer 静默杀 chrome」）在 Camofox 下不成立了：Camofox 是常驻服务，一个 Firefox 实例服务所有站，不再每站拉浏览器。
-
-恢复时的三个关键约束（都实测过，**以「出货路径的浏览器约束」一节为准**）：
-1. **Camofox 站之间必须串行** —— 并发开 3 个 tab 全部建失败（fork Firefox 时内存不足，available 掉到 387MB）。`scrape_html_parallel.py` 因此拆成两批：纯 HTTP 站全并发，Camofox 站在其后串行。
-2. **Camofox 站要单独给 timeout** —— `SCRIPTS` 元组第 4 个元素是 per-site timeout 覆盖值。当前值 all_about_jazz 180s / mixmag_asia 180s / musique_machine 120s，纯 HTTP 站用全局 180s。
-3. **musique_machine 已有 RSS**（RSS 50 → 51），HTML 层那份是冗余覆盖，可留可删 —— 但**留在 `SCRIPTS` 里就是双轨抓取**，要么删掉 HTML 条目，要么从 RSS 层摘掉，二选一。
-
-这 4 份脚本的浏览器层现已从 Chromium/CDP 换回 Camofox（`bin/camofox_client.py`）。
-
-把一个站从出货路径移除前，先按 `references/site-investigation-methodology.md` 的 RSS/SSR 探测流程查一遍有没有免浏览器的路子 —— 砍掉它们之前应该先试。
-
-反向任务——用户要求**扩充站点覆盖**（「还有没有别的乐评站」）——走 `references/site-discovery-and-style-analysis.md`：先用现有库 tags 词频定位缺口方向，候选站必须过管道 feedparser 实测 + 详情页正文检查才能报给用户；该文件里有上一轮已验证候选和已拒绝名单，先查档再探测。
-
-⚠️ **反过来也要成立：探测出「有解」不等于要动手改，先确认它是不是真有问题。** 本例 `downbeat` 看着像选择器过时（1.5d 窗口跑出 0 条），实际旧选择器全部健在、12 篇全部正常解析，只是 `/reviews` 栏目自 2026-04-18 停更。**改一个没坏的脚本是纯负功。** 判定前必须先跑「逐步放宽 `--days` 看条数在哪档跳出来」那一步（见 reference 的 1b 节）。
-
-## 把站接回 RSS 层：改 sites.json，然后重跑全量验证
-
-免浏览器路子的落地就是两个字段：`has_rss=True` + `rss_url`。RSS 层用 `data["sites"]` 里 `has_rss and rss_url` 的条目驱动，所以**接进去之后必须跑一次真实全量抓取，确认新站真的有条目**——不能只看 `sites.json` 里字段对了就算完。
-
-```bash
-python3 bin/fast-rss-scrape.py --days 3 -o /tmp/rss.json
-# 然后断言：新 site_id 出现在产出里，且字段齐全（album/artist/url/pub_date/body）
-```
-
-⚠️ **schema 里没有 `title` 字段。** RSS 条目的标题落在 `album`，艺人落在 `artist`。用 `it['title']` 断言会报空，看起来像抓取失败，其实是字段名不存在。
-
-⚠️ **RSS 层跑一次会轮转 `data/fluid_radio_archive.json`**（`fluid_radio` 走 archive_pick）。调完之后 `git checkout data/fluid_radio_archive.json` 还原，除非你真的要提交这次轮转。
-
-⚠️ **改完 `sites.json` 站点表就过期了**：`python3 bin/gen_skill_site_table.py --write` 重新生成 SKILL.md 里的 GENERATED SITES 块。RSS 50→51 这类计数变化要同时改 frontmatter description 和正文表格里的数字，否则下一任读到的总数就是错的（错总数会让所有基于它的分层结论失效）。
-
-⚠️ **这个文件里的站数会静默变旧。** 本文件的 frontmatter、正文首句、生成块里各写了一份总数，
-三处容易不同步——而一个错的总数会让所有基于它的分层结论失效。**改 `SCRIPTS`（加站/删站）之后必须重跑生成器**，否则生成块里的 HTML 数量会停在旧值。报告任何分层结论前，先拿真源对一下：
-
-```bash
-.venv/bin/python -c "
-import json
-d=json.load(open('data/sites.json'))['sites']
-rss=[s for s in d if s.get('has_rss') and s.get('rss_url')]
-print('总站',len(d),'| RSS',len(rss),'| 其余',len(d)-len(rss))
-"
-```
-
-然后跑 `gen_skill_site_table.py --write` 重新生成，并把 frontmatter description 与正文首句
-的数字一并改成一致。**四处数字（frontmatter / 首句 / 生成块 / 表格行）必须对得上。**
-
-⚠️ **`SCRIPTS` 与 `kanban-swarm.py:HTML_SCRIPT_IDS` 必须同步改**，否则该站被双轨抓取（出货层 + 探索层各抓一次，日报里出现重复条目）。加站后一起改两个地方，并核对：
-
-```bash
-sed -n '/^SCRIPTS = \[/,/^\]/p' bin/scrape_html_parallel.py | grep -oE 'scrape_[a-z0-9_]+' | sort > /tmp/a
-grep -oE 'scrape_[a-z0-9_]+' bin/kanban-swarm.py | sort -u > /tmp/b
-diff /tmp/a /tmp/b
-```
-
-判定某个脚本属于哪类，别只看 `import`：
-
-```bash
-grep -qE "chromium_browser|camofox_client" bin/$S.py && echo "需浏览器"
-grep -qE "urllib|requests|http\.client" bin/$S.py && echo "纯 HTTP"
-# 两者都无 → 多半是 subprocess 调 curl，再看 import 行确认
-grep -E "^import |^from " bin/$S.py | tr '\n' ' '
-```
-
-清点条目数时正则要能匹配数字，否则 `scrape_[a-z_]+` 会静漏 `hear65`，报出一个偏小的总数。
-
-## 5 Camofox（探索层 kanban worker，用 `bin/camofox_client.py` 驱动 Camofox 服务）
-
-当前：boomkat, point_of_departure, jazztokyo, musicircus（wild_city 已于 2026-10-27 删除——出口 IP 被站点封锁）
+当前：boomkat, point_of_departure, jazztokyo, musicircus
 
 | 站 | 备注 |
 |---|---|
 | boomkat | Cloudflare Turnstile。Camofox 的反检测指纹能过挑战页（实测 18s 后仍需早退判断）；Kanban worker 自主探索，CF 后早退，禁止反复开 tab |
-| point_of_departure | JS 渲染。Feature 无 Artist/Album 头 → parse_feature_page()。详见 references/pod-feature-unknown-album.md |
-| jazztokyo | 日本爵士，需 JS 渲染 |
+| point_of_departure | JS 渲染。合集页被拆成多条共用 URL 的条目，接入层按 URL 合并成一篇。详见 references/pod-feature-unknown-album.md |
+| jazztokyo | 日本爵士，需 JS 渲染；月刊 0 条是正常结果 |
 | musicircus | 日本先锋/即兴音乐 |
 
 ## 2 skip
@@ -216,567 +133,314 @@ textura, syrphe
 
 <!-- END GENERATED SITES -->
 
-fluid_radio 根 `/feed/` 自 2026-08 被博彩 SEO 污染。`fast-rss-scrape.py` 对 `site_id=fluid_radio` 改从 `data/fluid_radio_archive.json` 抽 3 条。详见 `references/2026-08-15-fluid-radio-archive-pick.md`。
+改完 `sites.json` 或 `SCRIPTS` 必须 `python3 bin/gen_skill_site_table.py --write` 重生成上面这块，并核对 frontmatter description 里的数字（生成器会一并改）。2026-10-27 到 2026-12-04 之间生成器一直是坏的（双轨站没单列，四层相加比总站多 1，直接报错），所以那段时间文档里的"83 站 / 5 个 worker"是过期的。
+
+站点取舍、探测方法、加站流程：`references/site-investigation-methodology.md`、`references/site-discovery-and-style-analysis.md`、`references/site-onboarding-workflow.md`。月更站在 `--days 1.5` 里必然 0 条，验证它们要用 `--days 60`。已知例外：**songlines 的日期是期刊月份，窗口是 ±45 天**（沿用旧实现），靠台账防止重复——用户坚持的 1.5 天硬窗口在这里是破例的，汇报条数时知道这点。
+
+# 数据模型：文章 ≠ 发行
+
+| 概念 | 是什么 | 身份键 | 在哪 |
+|---|---|---|---|
+| **文章** Article | 一个网页：原始标题 + 正文 + 抓取器给的线索 | 规范化 URL（`url_norm.item_key`） | `rec_ingest.to_article()` |
+| **发行** Release | 文章实际评述的一张唱片：艺人、专辑、演奏者、厂牌、格式、角色、证据、风格、分数、中文简评 | `归一化(艺人) ∵ 归一化(专辑)`（`rec_identity.release_key`） | `rec_llm.validate_release()` 之后才生成 |
+
+一篇专辑乐评 → 1 张（primary）；一篇年度榜单 → N 张（合集中整段评述的是 primary，两句以上是 secondary，只被列名的是 mention，不打分）；一篇新闻 / 访谈 → 0 张，进报告的"资讯与专题"。
+
+**防瞎编是代码做的，不信任模型自述**：每条发行要么 `evidence` 能在正文里逐字找到（归一化后做子串匹配），要么艺人 / 专辑至少一个真的出现在标题或正文里，否则丢弃并记进 `dropped`。没给分或没写简评的降级成提及，不丢。
+
+**身份的宽容度**：同一张碟在长文的不同段、或不同站点会被写成两个专辑名（真实例子：`Daphnis et Chloé / Le sacre du printemps` 与 `Ravel: Daphnis et Chloé – Stravinsky: Le sacre du printemps`）。`rec_identity.same_key` 在艺人相同、专辑名只是写法不同时视为同一张；单词专辑名、"Album One / Album Two" 这种不合并。
+
+# 每个阶段对应的模块
+
+| 阶段 | 模块 | 做什么 | 调 LLM |
+|---|---|---|---|
+| 抓取 | `fast-rss-scrape.py`、`scrape_html_parallel.py` + 各 `scrape_*.py`、`kanban-swarm.py` | 产出 `{title, url, body, site_id, pub_date, source, tags[, artist, album]}` | 否 |
+| 接入 | `rec_ingest.py` | 抓取产物 → 文章；HTML 转纯文本保留段落；剥 feed 页脚；按站点标题惯例给线索；广告预过滤 | 否 |
+| 站点标题语法 | `rec_grammars.py` | 格式稳定的站的标题拆分规则 + 给 LLM 的"本站惯例"提示 | 否 |
+| 文本 | `rec_text.py` | HTML → 文本、实体解码、分块（每块 ≤ 3500 字符，不丢字）、归一化 | 否 |
+| 台账 | `rec_ledger.py` | 每次从 `recommend/` 重建：哪些 URL 推过、哪些发行推过（分 / 角色） | 否 |
+| 抽取 | `rec_llm.py` + `provider_failover.py` | 文章 → 发行；校验；长文分块后归并 | **是（唯一）** |
+| 身份 / 合并 | `rec_identity.py` | 身份键、同日合并（整篇乐评 > 合集评述 > 提及） | 否 |
+| 渲染 | `rec_render.py` | 当天视图：同日合并 → 跨日抑制 → 分档排序 → markdown + 旁车 JSON | 否 |
+| 主管线 | `daily_pipeline.py` | flock、抓取、增量、push 校验、prune | — |
+
+每个模块都能单独跑，`--help` 看参数：
+
+```bash
+cd /home/liyifan/music-record; PY=.venv/bin/python3
+$PY bin/rec_grammars.py --probe                 # 拉真实 feed，逐站看标题惯例拆得对不对（不调 LLM）
+$PY bin/rec_llm.py --fixtures --ids acl_happiest --replay tests/fixtures/llm   # 回放录制，不联网
+$PY bin/rec_llm.py --date-dir 2026/12/2026-12-04 --url acloserlisten --json    # 真调 LLM，看一篇文章的完整结果
+$PY bin/rec_ledger.py --artist "Harold Budd" --album "La Bella Vista"          # 这张之前推过没有
+$PY bin/rec_render.py --date-dir 2026/12/2026-12-04                            # 只看渲染出的 markdown
+```
+
+## 一次日报在磁盘上留下什么
+
+| 文件 | 进 git？ | 内容 |
+|---|---|---|
+| `YYYY/MM/YYYY-MM-DD/processed.json` | ❌（3 天后清理） | v2，`meta.schema = 2`：逐篇文章的抽取结果（kind、概要、发行、提及、丢弃、失败原因）、`done_keys` / `error_keys` / `partial_keys`、LLM 用量。**抽取每完成一篇就落盘**，进程被杀 / 配额中途用尽不丢已完成的结果 |
+| `recommend/YYYY/MM/YYYY-MM-DD.md` | ✅ 永远 | 成品日报 |
+| `recommend/YYYY/MM/YYYY-MM-DD.json` | ✅ 永远 | 结构化旁车：每张发行的身份键、角色、分数、来源；提及；资讯文章。**台账靠它跨日去重**（markdown 标题行表达不了身份） |
+| `YYYY/MM/YYYY-MM-DD/processed.v1.json` | ❌ | 迁移当天自动改名留下的旧格式文件，不用管 |
+
+# 报告结构
+
+```
+# 🎵 每日音乐推荐 — 2026-12-04
+共整理 N 篇文章（乐评 X 篇…），从中提取出 R 张被实际评述的发行，筛选 K 条推荐。
+## 🌟 杰出 (9-10) / ⭐ 优秀 (7-8) / 👍 不错 (5-6) / 🔹 一般 (3-4)     没有条目的档不出
+### {专辑} — {艺人}                                              只有发行才有 ### 标题
+**风格** / **评分**: N/10 / **来源**: [站](url)                   三行格式与 v1 相同，按行解析的工具继续可用
+**演奏** / **厂牌** / **出处**（出自哪篇合集 / 访谈）/ **存档** / **再评** / **另评**
+> 中文简评
+> 原文：*"正文里逐字存在的证据"*
+## 📰 资讯与专题      新闻 / 访谈 / 专题 / 现场 / 歌单，一行一篇（最多 30 篇）
+## 🗒 合集提及          只在合集中被列名、没有实质评述的发行，按来源文章归组，不评分
+## 🔁 此前已推荐过      同一张发行今天又有新评述：只列一笔，不再占主列表
+*数据来源…* *LLM：模型、调用次数、输入 / 输出 token（其中思考）、用时*
+*⚠ 未完成：N 篇抽取失败，下次运行自动重试；M 篇结果不完整…。当天的推荐可能偏少。*
+```
+
+标题行统一是 `专辑 — 艺人`。`**另评**` 是同一天别的站点对同一张碟的评述（各站分数并列，取整篇乐评那条的简评）。`**再评**` 表示这张以前推过、这次破例再进主列表。没有内容的栏目不出空壳。
+
+**跨日抑制的规则**（`rec_render.assemble_day`）：发行在台账里出现过就进"此前已推荐过"，除非 ① 上次只是合集提及、这次有了实质评述；② 上次 ≤ 4 分、这次 ≥ 8 分。低分（< 3）的发行不展示，但进旁车、进台账——明天它也算"推过"。
+
+# LLM provider
+
+- 主 **MiniMax-M4**（Anthropic 兼容端点），兜底 **GLM-5.3-Flash**（z.ai Coding Plan）。配额类错误（429 / "Token Plan 用量上限"）不重试、立刻切换；其他错误每个 provider 重试 2 次再切；全挂才记为失败。**改 provider 配置后要构造一次"主挂"验证切走真的发生**，只跑 `python3 bin/provider_failover.py` 看两个都通不算数。
+- ⚠️ **M4 是推理模型，而且不允许关思考**（`thinking.type="disabled"` → 400 `model requires adaptive thinking` (2013)；`budget_tokens` 也不被理会）。思考 token 算在 `max_tokens` 里：一篇 3,355 字符的年度榜单，8192 的预算被思考全吃光、正文一个字不出（104 秒，`thinking_tokens=8192`）。所以 `provider_failover` 的输出预算是 **8192 → 触顶就 ×4 → 上限 32768**（那一篇实测：输出 18,762 token，其中思考 16,692，210 秒）。到上限还被截断就返回残缺正文，`rec_llm.parse_response` 把已经完整的条目捞回来，并在报告脚注写明。
+- **Token Plan 和 hermes 网关共用。** 一天的量级：约 100–200 次调用、每次几千到两万输出 token。2026-12-04 重写当天，十几篇文章的试验就把配额打到了 429。**一天内不要重复全量跑**；调试用 `--replay` 回放录制，验证抽取链路一天至多一次真实全量。
+- 用量会写进 `processed.json` 的 `meta.llm` 和报告脚注，报数时直接引用，不要估。
+- 失败原因不静默：每篇的 `errors` 都有人话原因（哪一段、哪个 provider、什么错），`meta.error_keys` 列出可重试的文章，`--if-needed` 见到非空就补货。
+- model id 只能实测，不能猜（先 `/models` 列出来再逐个真调）。改模型要扫全机残留并**排除历史记录目录**：仓库 `bin/provider_failover.py`（母版）、安装版 `scripts/`（镜像，会被同步覆盖）、本文件、`~/.hermes/config.yaml`、`~/.hermes/.env`、OpenViking 的 `ov.conf`。
+
+# 抓取器的产出契约
+
+每个抓取脚本（含 Camofox worker 写的文件）每条产物必须有：
+
+| 字段 | 要求 |
+|---|---|
+| `title` | **文章的原始标题，一字不改**。不要在这里拆艺人 / 专辑。列表页本来就是分开的两个字段时（All About Jazz、Songlines、Boomkat），按 `艺人 — 专辑` 拼；单词表没有整行标题时接入层也会这样拼 |
+| `url` | 一个 URL 只出一条。一个页面评了多张唱片时，`body` 是整个页面的正文，**不要按唱片拆成多条**（Point of Departure 的旧抓取器这么干过，接入层会把它们并回一篇） |
+| `body` | 全文，不截断 |
+| `site_id` | 一个站一个 id。别给每条编一个（Sea of Tranquility 旧版写成 `sot_review_<id>`） |
+| `pub_date` `source` `tags` | 站点上看到的日期、站名、标签 |
+| `artist` `album` | 可选，只当线索 |
+
+RSS 层（`fast-rss-scrape.py`）对所有站一致；HTML 层各站脚本的选择器是踩坑踩出来的，改之前先读 `references/debugging-zero-item-scrapers.md`。**改完抓取器要拿真实站点跑一遍**：`scrape_html_parallel.py --out-dir /tmp/xxx --days 1.5`，看条数、看 `title` 非空、看正文不重复。Camofox 站之间必须串行，单站超时在 `SCRIPTS` 第 4 个元素（mixmag 480s，实测约 15 秒一篇）。
+
+**加一个格式稳定的站**：先 `rec_grammars.py --probe --site <id>` 看它的真实标题长什么样，再往 `GRAMMARS` 加规则，并用**真实标题**写 `tests/test_rec_grammars.py`（正例 + 会误拆的反例）。拿不准就不加——惯例只是给 LLM 的提示，拆错比不拆糟。
+
+# 增量与补货（`--if-needed`）
+
+- 文章身份键 = 规范化 URL（http/https 同一、host 小写、去末尾 `/`、去 `utm_*` / `fbclid`、去 `#`、query 排序）。
+- 三种情况会补货：报告不在 origin；有比 `processed.json` 新的抓取文件；`meta.error_keys` 非空。其余情况静默退出（沙箱外会顺手清看板）。
+- 已拿到结果的文章**永不重调**；失败的（整篇失败、某段失败、输出解析不了）重试；被截断但已取回部分结果的不重试。
+- 新文章全部失败 → 报告原样保留、不 push。全部成功 → 合并、重写报告、commit + push 一次。
+- 旧格式 `processed.json`（`schema` 不是 2）不能增量：改名成 `processed.v1.json`，当天重新抽取；`--skip-score` 遇到它直接报错。
 
 # 时间窗口
 
-全部 `--days 1.5`（36 小时）。禁止自算 cutoff、RSS 通了还开浏览器交叉验证、翻超过前 2 页。
-
-⚠️ **出村路径与探索层的依赖是分开的**：`SCRIPTS` 里的脚本只用 stdlib + `feedparser`/`bs4`/`lxml`，出货不依赖 `kanban-swarm.py`。但 `kanban-swarm.py` 要用 Hermes 自带的 `hermes_cli`（靠 `sys.path.insert(~/.hermes/hermes-agent)` 引入），**而它的依赖装在仓库 venv 里**——venv 缺包时，报错长得完全不像“缺依赖”：
-
-- `ModuleNotFoundError: No module named 'ruamel'` → 实际是 `hermes_cli` 导入 YAML 配置时需要 `ruamel.yaml`
-- `Failed to load plugin 'browser-firecrawl': No module named 'requests'` → Hermes 插件加载失败（每次调用都刷一行）
-- `AttributeError: module 'hermes_cli.kanban_db' has no attribute 'connect_closing'` → **不是包的问题，是 API 挪了模块**
-
-⚠️ **`connect_closing` 已经从 `hermes_cli.kanban_db` 拆到 `hermes_cli.kanban_db_connect`。** 只 import `kanban_db` 就调 `kb.connect_closing()` 会抛 AttributeError。正确写法：
-
-```python
-from hermes_cli import kanban_db as kb
-from hermes_cli import kanban_db_connect as kbc
-with kbc.connect_closing() as conn:
-    ...
-```
-
-`kb.list_tasks` / `kb.create_task` / `kb.complete_task` 仍在 `kanban_db`，只有连接器搬了家。
-
-⚠️ **venv 里没有 `pip` 可执行文件**（`python3 -m pip` 也没有）。装包用 `uv pip install --python .venv/bin/python <pkg>`。系统 python 有 `requests`/`ruamel`，但脚本跑在 venv 里，**系统装了不算数**——路径要用 `.venv/bin/python` 验。
-
-```bash
-uv pip install --python .venv/bin/python ruamel.yaml requests
-```
-
-⚠️ **探索层挂掉不影响出货。** `kanban-swarm.py` 失败时 pipeline 仍会打印 `DONE ... pushed=True` 并正常退出，日报已经完成。汇报时把它归到「探索层」而不是「日报失败」。但**值得当场修**（装包 + 改导入都是几分钟的事），否则探索能力会一直静默缺失。
-
-## Camofox worker
-
-body 在 `bin/kanban-swarm.py:build_scraper_body()`，不在本文件。硬约束：
-
-- 36h，前 2 页
-- **空结果协议**：0 条 / CF / paywall → 写 `{meta, items:[]}` → `kanban_complete` → 停。禁止 `kanban_block`
-- Boomkat CF 后早退，禁止反复开 tab
-- `max_runtime_seconds=1200`。超时会被 dispatcher 杀掉再试，然后 block；**出货不等它**
-- JazzTokyo 月刊 0 条是正常结果
+全部 `--days 1.5`（36 小时），RSS 的基准日由管道透传（`--date`）。禁止自算 cutoff、RSS 通了还开浏览器交叉验证、翻超过前 2 页。例外见「站点」一节的 songlines。
 
 # 浏览器层
 
-**探索层的浏览器后端是 Camofox 服务**：`camofox.service`（camofox-browser npm 包包装的 Camoufox 反检测 Firefox，REST `127.0.0.1:9377`，systemd 自启）。旧的 Camoufox 手工部署已于 2026-10-18 移除；现在的服务是官方 npm 包重新部署的，**REST 契约与旧 9377 服务同形**。Hermes 侧经 `CAMOFOX_URL` + `browser.cloud_provider: camofox` 接入（部署配方与逐 profile 接线见 hermes-agent skill 的 browser-backends reference）。**出货路径现在有 3 个 Camofox 站**（all_about_jazz / mixmag_asia / musique_machine），其余站仍不起浏览器。2026-10-27：`all_about_jazz` / `downbeat` / `mixmag_asia` / `musique_machine` 这 4 个原本走 Chromium/CDP 的脚本已全部换回 Camofox（`bin/camofox_client.py`），因为 Chromium 没有指纹伪装、过 Cloudflare 吃力。Chromium CDP 客户端 `bin/chromium_browser.py` 已于 2026-10-27 删除（生产零依赖，且系统已无 Chromium，自检都跑不通）。
+探索层与出货层的 3 个 Camofox 站共用 `camofox.service`（常驻 Firefox，REST `127.0.0.1:9377`，systemd 自启；部署与契约见 `references/camofox-backend.md`、`references/camoufox-configuration.md`）。本机 1.6GB，硬约束都实测过：
 
-**浏览器层的完整细节（部署配方、三处契约差异、客户端用法、站点级实测、选择器腐化排查）见 `references/camofox-backend.md`。**
+1. **Camofox 站之间必须串行**（并发开 3 个 tab 全部建失败）。`scrape_html_parallel.py` 分两批：纯 HTTP 全并发，Camofox 其后串行。
+2. **导航用 `navigate_fast()` + `wait_for_page()`**，一次 evaluate 同时取 `{url, body}`，URL 切换了才算数——否则会抓到上一篇的正文（条数正常、报告正常，只有 body 是错的）。
+3. **等页面就绪用 `wait_for_content()` 轮询**，不要固定 sleep。
+4. 进程被杀后浏览器标签会留着：`curl -s "http://127.0.0.1:9377/tabs?userId=<脚本的 user_id>"` 列出来，`DELETE /tabs/<id>?userId=…` 关掉。
 
-**Camofox 与 Chromium/CDP 的三处契约差异**（`camofox_client.py` 已做兼容，脚本侧无感）：
-1. `evaluate` 只接受**表达式**；传 `() => {...}` 裸函数体会静默返回 `{"ok": true}` 而无 `result` —— 客户端统一包成 IIFE。
-2. `userId` 位置：GET 路由只认 query string，POST 路由只认 body。
-3. 建 tab 要 fork Firefox 进程（~230MB），内存紧张时会 500 `tab create timed out` —— 客户端带重试并先清理残留 tab。
+探索层要真正跑起来有三个前置，缺一个任务就空转：camofox 服务活着（`kanban-swarm.py` 有 `/health` 预检）；assignee 指向 `default` profile（不要新建专用 profile）；dispatcher 在跑（gateway 日志里 `kanban dispatcher` 的时间很旧 = 停摆）。**探索层挂掉不影响出货**：`kanban-swarm.py` 失败时管道仍会 `DONE … pushed=True`。汇报时归到"探索层"而不是"日报失败"，但值得当场修。
 
-服务端 `NAVIGATE_TIMEOUT_MS` / `HANDLER_TIMEOUT_MS` 已调到 60000（默认 30000 对 CF 站文章页不够）。
+`kanban-swarm.py` 用 Hermes 的 `hermes_cli`（靠 `sys.path.insert(~/.hermes/hermes-agent)`），连接器在 `hermes_cli.kanban_db_connect.connect_closing`，不在 `kanban_db` 里。venv 缺包时报错长得完全不像"缺依赖"（`No module named 'ruamel'` / 插件加载失败刷一行）。**venv 里没有 pip**，装包用 `uv pip install --python .venv/bin/python <pkg>`；系统 python 装了不算数。
 
-## 出货路径的浏览器约束（2026-10-27 修订）
+遇到新的 JS 渲染站，先找免浏览器的路子（真 RSS > 服务端渲染 > 浏览器），再考虑 Camofox。
 
-本机 1.6GB RAM，Hermes 网关常驻约 545MB。**旧结论是「出货路径必须完全无浏览器」**，依据是单个 Chromium 站会拉起 ~74 个子进程、RSS 冲到 935MB、可用内存掉到 137MB，OOM killer 静默杀 chrome（失败形态很有欺骗性：`empty stdout` + 0 条，stderr 无异常）。
-
-**这个结论只对「每站拉起一个浏览器」的后端成立，对 Camofox 不成立**：
-
-| | Chromium（每站拉起） | Camofox（常驻服务） |
-|---|---|---|
-| 进程数 | 每站 ~74 个子进程 | 1 个 Firefox 实例服务所有站 |
-| 内存 | RSS 冲到 935MB | 常驻约 600MB |
-| 并发 | 串行也会被 OOM 杀 | **Camofox 站之间必须串行**，纯 HTTP 站可与之并发 |
-
-Camofox 站的四个硬约束（都实测过，改代码前先看这里）：
-
-1. **Camofox 站之间必须串行** —— 并发开 3 个 tab **全部建失败**（fork Firefox 进程时内存不足，available 掉到 387MB）。`scrape_html_parallel.py` 拆成两批：纯 HTTP 站全并发，Camofox 站在其后串行。
-2. **Camofox 站要单独给 timeout** —— 纯 HTTP 站 180s 够，Camofox 站按 `navigate_fast()` 后的实测值给（见下表）。`SCRIPTS` 元组第 4 个元素是 per-site timeout 覆盖值。
-3. **等页面就绪要轮询，不要固定 sleep** —— 固定 `time.sleep(1.2/2/3)` 是给 Chromium/CDP 定的节奏，Camofox 走真实 Firefox 网络栈，CF 站更慢，固定等待会提前提取 → 正文为空。统一用 `camofox_client.wait_for_content()` 轮询。
-4. **导航用 `navigate_fast()` + `wait_for_page()`，不要用 Camofox 的 `/navigate` 端点** —— 这是**最大的性能杠杆**。Camofox 的 `POST /tabs/:id/navigate` 内部是 `page.goto(url, {waitUntil:'commit'})` + `waitForLoadState('domcontentloaded')`，在 CF 站上实测 **17-36 秒一篇**（要等 CF 挑战走完才 commit）。改成在页面里执行 `window.location.href = url`（`CamofoxClient.navigate_fast()`），evaluate 立刻返回 ~0.4s，CF 挑战在后台继续。
-
-   ⚠️ **但必须同时验证 URL 切换了。** `navigate_fast` 是「起飞即返」，evaluate 返回时浏览器还在飞、页面仍停在上一篇；此时按「body 长度 > 200」轮询正文会抓到**上一篇的正文**。症状隐蔽：URL 和 excerpt 各不相同、条数正常、报告看着正常，只有 body 是错的（实测 mixmag 21 条里 13 条 body 完全相同）。用 `camofox_client.wait_for_page()`——一次 evaluate 同时取 `{url, body}`，URL 匹配且正文够长才算成功。
-
-   ⚠️ **必须一次 evaluate 取两者，不能分两轮。** 导航期间 evaluate 要等 ~1.6s 才回 `409 Conflict`；「先等 URL 再等正文」两轮序列会把 mixmag 从 104.4s 推到 217.6s，**超过 180s 的 per-site timeout，明晚生产会被砍**。
-
-   实测三站（`--days 1.5`，改前 → 改后）：
-
-   | 站 | 改前 | 改后 | 条数 | per-site timeout |
-   |---|---|---|---|---|
-   | mixmag_asia | 600s 超时（只到 13/25） | **104.4s** | 21-25 | 180s |
-   | all_about_jazz | 187-420s | **89.3s** | 6-9 | 180s |
-   | musique_machine | 33.7s | **11.0s** | 0-1 | 120s |
-
-   这直接让 Camofox 站能塞进管道的 180s per-site timeout，不再需要特殊放宽。
-
-   ⚠️ **「改前」的耗时数字是 `navigate_fast()` 之前的值**（`/navigate` 端点每篇 17-36s）。换回 `/navigate` 时这些数字才成立。
-
-判定标准：`SCRIPTS` 里不应出现任何 `import chromium_browser` 的条目（CDP 后端已退役），Camofox 站用 `bin/camofox_client.py`。
-
-```bash
-sed -n '/^SCRIPTS = \[/,/^\]/p' bin/scrape_html_parallel.py | grep -c 'chromium_browser'   # 期望 0
-```
-
-## 遇到新的 JS 渲染站怎么办
-
-**先查有没有免浏览器的路子，再考虑要不要放弃**。探测流程见 `references/site-investigation-methodology.md` 的「RSS / 服务端渲染探测」。
-
-免浏览器路子的优先级：真 RSS > 服务端渲染 HTML > 浏览器。绝大多数“需要浏览器”的站其实只是没人找过 feed。
-
-Chromium/CDP 客户端 `bin/chromium_browser.py` 已于 2026-10-27 删除（生产零依赖，系统无 Chromium）。CDP 本身的坑（握手 403、per-target 域、函数表达式、`atexit` 清理、navigate 复用 target、OOM 与内存上限、后台任务轮询）看 `headless-browser-scraping` skill。
-
-## 浏览器层的两层，别再当成「已迁移/未迁移」
-
-⚠️ 先分清两层，否则会把“探索层坏了”误报成“日报要挂了”。
-
-**出货层（17 站）** — `scrape_html_parallel.py: SCRIPTS` 的每个条目主路都是纯 HTTP，只有 all_about_jazz / mixmag_asia / musique_machine 三个要起 Camofox。`downbeat` 保留了一个浏览器 fallback（HTTP 主路正常时走不到；真走到了说明当日 HTTP 层失效，应当修 HTTP，而不是把它当正常路径）。
-
-**探索层（11 个脚本）** — 这些不在 `SCRIPTS` 里，**坏了不影响每日出货**：
-
-```
-scrape_boomkat.py        scrape_boomkat_bodies.py    boomkat_recover_bodies.py
-scrape_musicircus.py     scrape_point_of_departure.py
-scrape_jazztokyo.py      scrape_jazztokyo_v2.py      scrape_jazztokyo_resilient.py
-scrape_jazztokyo_rss.py
-```
-
-（`scrape_wildcity_skill.py` 已删；`scrape_wildcity.py` / `scrape_wild_city.py` 是两个不同文件、指向同一个站——别当成重名去重。）
-
-清点这个列表时正则要能匹配数字（`[a-z_]+` 会静漏 `jazztokyo_v2`、`jazztokyo_rss`）。
-
-⚠️ **这 11 个脚本直接打 `http://127.0.0.1:9377` 的 REST 接口——而 9377 现在就是 Camofox。** 所以它们**不需要任何迁移**，Camofox 服务一上线就自动复活（实测 `scrape_point_of_departure.py` 出 10 条、`scrape_musicircus.py` 正常、`scrape_boomkat.py` 正确识别 CF 挑战页）。**不要再对它们做「删 CAMOFOX_BASE、改成 LocalApiClient」这类迁移**——那套改动的前提（Camoufox 服务已下线、只剩 Chromium/CDP）已经不成立了。
-
-⚠️ **它们仍然无人调用**：`kanban-swarm.py:build_scraper_body()` 的任务体第 1 步写的是「Camofox 浏览器访问列表页」，**没点名任何脚本**——agent 自己开浏览器抓，专用脚本从来没被 worker 拉起过。评估时别把它们当成待迁移的出货依赖。
-
-探索层要真正跑起来有三个前置，**缺一个任务就空转**（板上堆 ready 僵尸卡的完整成因就是三个同时缺）：
-
-1. **camofox 服务活着**：`kanban-swarm.py` 有 `/health` 预检，服务不可达时 exit 3 不建 worker（出货不受影响）；
-2. **assignee 指向 `default` profile**：dispatcher 对不存在的 assignee 记 `skipped_nonspawnable` 直接跳过。**用 `default`，不要新建专用 profile**——`default` 恒存在、且继承基础 `.env`/`config.yaml`，所以 `CAMOFOX_URL` 和 `browser.cloud_provider` 自动生效；新建 profile 反而多一份要单独接线的配置（`hermes backup` 还不带 `profiles/`，迁移后必丢）。`hermes profile list` 核对 assignee 在列表里即可；
-3. **dispatcher 在跑**：gateway 日志里 `kanban dispatcher` 最后一条时间很旧 = dispatcher 已停摆（见 kanban-worker skill 的 Telegram 重连 pitfall），此时任何 ready 任务都不会被领走。
-
-三者就绪后还要重启 gateway 让 dispatcher 复活（重启只能在外面做，gateway 进程内部做会自杀）。验证探索层复活：cron 跑完后 `hermes kanban list --tenant music` 里 scrape 任务应为 running/done 且日期目录出现 `{site}_reviews.json`，而不是一堆零运行记录的 ready。
-
-验证两条路径时分开跑：
-
-```bash
-# 出货层必须零命中（注释/docstring 里的迁移说明不算）
-sed -n '/^SCRIPTS = \[/,/^\]/p' bin/scrape_html_parallel.py | grep -c 9377   # 期望 0
-```
-
-⚠️ `scrape_point_of_departure.py` 里有一个硬编码的 API key 明文，且已进 git 历史（不止一处，另有若干已 commit 的 `.scratch/` 脚本含同一 key）。它只对已不存在的 Camoufox 服务有效，随服务移除自动失效——**不要用 `filter-repo` 重写历史去清它**：会改掉所有 commit hash，本机仓库要整体重建，代价远大于一个已死凭据的收益。
-
-# 数据保留策略
-
-原始抓取数据（`2026/MM/YYYY-MM-DD/` 下的 `rss_merged.json`、`scraped_raw.json`、`processed.json`、各站 `_reviews.json`）**只保留 3 天**，每天出货后由 `bin/prune_raw_data.py` 自动清理；`recommend/` 下的报告**永久保留**。
-
-```bash
-cd /home/liyifan/music-record
-python3 bin/prune_raw_data.py --keep-days 3              # dry-run，看将要删什么
-python3 bin/prune_raw_data.py --keep-days 3 --apply --commit
-```
-
-删之前已经验证过报告完整覆盖原始数据：抽查 39 天（9 月全月 + 10 月 1-10 日），报告的 `###` 条目数与 `processed.json` 的 `items` 数**逐日完全一致，零差异**。报告含专辑/艺人/评分/中文摘要/来源链接，是唯一成品；原始 JSON 只是中间产物。清理后仓库从 468M 降到 152M，143 份报告完好。
-
-三个必须记住的坑：
-
-- **dry-run 报「将删 0 个」是脚本坏了，不是没事做。** 目录名实际是 `YYYY/MM/YYYY-MM-DD`（如 `2026/10/2026-10-10`），不是 `YYYY/MM/DD`。正则写错时全部静默不匹配，删除脚本会退化成一个永远什么都不做的空操作。dry-run 后必须核对匹配数与 `ls -d 2026/*/*/ | wc -l` 同量级。
-
-- **保留脚本会删掉测试 fixture。** `tests/test_incremental.py` 用固定日期 `2026-10-14` 当沙箱数据，它落在 3 天窗口之外，prune 一跑就把它删掉，7 个用例立刻 FileNotFound。`daily_pipeline.py` 因此加了守卫：设了 `MUSIC_RECORD_ROOT`（测试沙箱标记）就跳过清理。**任何带日期窗口的清理逻辑都要有这个守卫**，否则测试和清理互相打架。
-
-- **调试时手动跑管道会写进真仓库。** `daily_pipeline.py` 的 `ROOT = Path(os.environ.get("MUSIC_RECORD_ROOT", "/home/liyifan/music-record"))`——不设这个环境变量而直接运行，脚本会真的去抓线上站点、往生产仓库写当天目录，并改写 `data/fluid_radio_archive.json`（`fast-rss-scrape.py` 顺带轮转）。调试必须在设了 `MUSIC_RECORD_ROOT` 的沙箱里跑；已经误写就 `git checkout data/fluid_radio_archive.json` 还原并删掉当天目录。**改仓库代码后想「跑一下看看」，先想清楚这次会不会动真数据。**
-
-- **重复手动跑全量管道会烧真实评分配额。** 每次全量跑都对全部条目真调 MiniMax（增量只在 `--if-needed` 路径上）；一天内反复端到端验证会把主 provider 打进持续性 429，当晚 cron 只能从 GLM 兜底开始。验证抓取/合并层用 `--skip-score`（或 `--skip-scrape` 复用已有 JSON），只有真要验评分链路时才全量跑一次，一天至多一次。
-
-## 仓库里放什么、不放什么
-
-GitHub 上能看到的东西只有两类：**成品**和**能重建它的代码**。中间产物不进版本库。
+# 数据保留与仓库内容
 
 | 路径 | 进 git？ | 为什么 |
 |---|---|---|
-| `recommend/YYYY/MM/YYYY-MM-DD.md` | ✅ 永远 | 成品日报，唯一不可再生的东西 |
-| `bin/` `skills/` `tests/` | ✅ 永远 | 代码与文档 |
-| `data/sites.json` | ✅ 永远 | 83 站配置 |
-| `data/music_archive.db` | ❌ 不进 | 跨天去重账本：32MB 二进制、每天变；可由 `python3 bin/build_archive_db.py` 从 `recommend/` 全量重建 |
-| `data/fluid_radio_archive.json` | ✅ 永远 | fluid_radio 的 RSS 被博彩 SEO 污染，800 条存档是唯一补货源（已抽 169 条） |
-| `2026/**/…_reviews.json` `rss_merged.json` `scraped_raw.json` `processed.json` | ❌ 不进 | 可再生中间态；报告已完整覆盖每一条（报告 `###` 条目数 == `processed.json` items 数，逐日核对一致） |
-| 根目录散落文件（`scraped_raw.json`、`screenshot.png`） | ❌ 不进 | debug 遗留，0 处代码引用 |
+| `recommend/YYYY/MM/YYYY-MM-DD.md` + `.json` | ✅ 永远 | 成品：给人看的日报 + 给台账用的旁车 |
+| `bin/` `skills/` `tests/` `data/sites.json` `data/fluid_radio_archive.json` | ✅ 永远 | 代码、文档、站点配置、fluid_radio 的存档货源 |
+| `data/music_archive.db` | ❌ | 可选的分析工具（`python3 bin/build_archive_db.py` 从 `recommend/` 全量重建）。**管道不再依赖它**——去重走 `rec_ledger`，每次从成品重建，不落盘 |
+| `YYYY/MM/YYYY-MM-DD/` 下的抓取与中间产物 | ❌ | 可再生；只留 3 天，`prune_raw_data.py` 出货后自动清（年份目录不写死，跨年不用改） |
 
-**raw 不进 git 不只是加一条 `.gitignore` 就完了**——`daily_pipeline.py` 的 `git_push_daily()` 原本显式 `git add -- <date_dir>`，光靠 ignore 挡不住；`prune_raw_data.py` 原本 `git add -A -- 2026` 记录删除动作。改这两个地方时必须同步确认，否则会出现「文件被删 → git 记一条删除 → 第二天又被 add 回来」的死循环。改完用 `grep -rn "git.*add" bin/` 确认没有别的脚本还在 add 那个路径。
-
-⚠️ **`.gitignore` 的目录排除陷阱**：规则是「最后一个匹配者胜出」，但**目录被整体排除后 git 不再下钻该目录**，写在后面的 `!` 例外永远不会生效。想放行目录里的某个文件，必须**按文件类型排除**（`2026/**/*.json`），不能写 `2026/` + `!2026/**/*.md`——后者用 `git check-ignore -v` 实测是「仍被忽略」。`2026/04/2026-04-29.md` 是 v0.9 时代的历史日报，落在 raw 目录里但 `recommend/` 下无副本，靠这条放行保住。
-
-⚠️⚠️ **无锚定的目录规则会连成品目录一起吃掉（2026-10-20 踩中，日报没进仓库）。** 把 raw 目录改成整目录排除时写成了 `2026/`——git 的目录规则不带前导斜杠就匹配**任意层级**的同名目录，于是 `recommend/2026/` 也被排除。
-
-失败形态极具欺骗性：**`git add` 打印 "ignored by one of your .gitignore files" 但退出码仍是 0**，commit 照样成功、push 照样成功、pipeline 照样打印 `pushed=True`——**只有成品日报根本没进仓库**。判据不是 push 成功，而是「报告在 origin/main 的 tree 里」：
-
-```bash
-git ls-tree -r --name-only origin/main -- recommend/YYYY/MM/YYYY-MM-DD.md   # 必须有输出
-git check-ignore -v recommend/YYYY/MM/YYYY-MM-DD.md                          # 必须无输出
-```
-
-修法：**目录规则加前导斜杠锚定到仓库根**——`/2026/` 而不是 `2026/`。raw 目录本来就在仓库根，锚定后行为不变；`recommend/2026/` 不再被误伤。
-
-`daily_pipeline.py:git_push_daily()` 现在会在 `git add` 之后显式跑 `git ls-files --error-unmatch <报告>`，报告没进 index 就直接 `SystemExit` 硬失败——**宁可整条管道报错，也不要安静地 push 一份缺日报的 commit**。
-
-⚠️ **排除目录前先把里面每个文件分类一遍。** raw 目录里可能混着「看起来像中间产物、其实是成品」的文件（那份历史日报就是）。按类型排除而不是按目录排除，也是为了这类文件不被连带。
-
-**新增文件前先问一句**：它是成品，还是能被下一次运行重新生成出来的东西？后者就别提交。
-
-⚠️ **`.gitignore` 里写 SQLite 文件名时必须连 WAL 附属文件一起写。** `journal_mode=WAL` 的库会在同目录留下 `-wal` / `-shm` 两个附属文件；只忽略库本体，它们就会每天以未跟踪文件出现在 `git status` 里污染工作区状态。规则写成 `/data/music_archive.db*`（或本体一行 + `/data/music_archive.db-*` 一行）。
-
-⚠️ **附属文件在磁盘上必须留着，别为了「清理」删掉。** 账本以 `file:...?mode=ro` 打开时依赖 `-shm` 能被创建/写入；目录只读或 `-shm` 缺失会导致打开失败（`sqlite3.Error`），管道随即退化为「不做历史过滤」——表现是重复条目重新大量出现，而不是报错。别把这当成「站点问题」去查。
+- 调试必须在设了 `MUSIC_RECORD_ROOT` 的沙箱里跑，否则会真的去抓线上站点、往生产仓库写当天目录、轮转 `data/fluid_radio_archive.json`。沙箱里同时会：跳过清理、跳过看板清理、用自己的锁文件、禁用真实兜底 provider。
+- **`.gitignore` 的目录规则必须锚定到仓库根**（`/20*/` 而不是 `20*/`），否则 `recommend/2026/` 会被一起排除。修完用 `git check-ignore -v recommend/YYYY/MM/YYYY-MM-DD.md` 确认无输出。
+- 跑过 RSS 层之后 `git checkout data/fluid_radio_archive.json` 还原轮转，除非真要提交这次轮转。
+- 测试夹具是 `tests/fixtures/` 下的**真实**数据（12-04 的抓取产物、两份旧日报原件、真实 LLM 响应录制）。不手写"看起来像"的样本。
+- **夹具不进 git**：仓库是公开的，夹具是 82 个站点的文章全文和带全文的 LLM 录制。它们只留在 amer1 的 `/home/liyifan/music-record/tests/fixtures/`；在没有夹具的机器上，读夹具的用例会明确跳过（纯单元测试照常跑）。
 
 # 改代码后怎么验真
 
-改完抓取/浏览器/评分代码，**测试绿不等于能出货**。按下面顺序验，每一步都有具体的“它到底证明什么”：
+测试绿不等于能出货。按顺序：
 
-1. `python3 -m pytest tests/` 全绿 — 只证明纯逻辑没坏。**改过 `messages.create()` 入参后，假 SDK `tests/fakeanth/` 的签名要同步**，否则每个用例以 TypeError 失败、日志为空、断言拿到 0 次调用（见“评分 provider”）。
-2. `python3 bin/camofox_client.py --url https://example.com` — 证明浏览器层能独立跑。
-3. 单站实跑，看**条数**而不只是 exit=0 — 条数 0 或全量都是导航标签（`/music/reviews` 这种栏目名）都是坏信号，不是好结果。
-4. 抓 25 篇这种长任务，**完成后统计正文非空的条数**。`0 bytes` 输出 + stderr 无报错 = 被 OOM 静默杀了，`dmesg -T | grep "Killed process"` 是唯一现场。
-5. **统计正文重复度** —— 「条数对」不等于「内容对」。跨文章的重复 body 靠肉眼看不出来（URL 和 excerpt 都不同），必须统计：重复组应为 0，空 body 应为 0，长度分布应连续。成片重复（2276×6、2972×4）= 抓到残留正文；分布连续（1499、1864、2024…）= 正常。**错 body 的失败形态是「exit 0、条数正常、报告正常」，任何靠「跑通了」判断的验收都会放过它。**
-6. 后台跑时用 `pgrep -f 'scrape_<name>'` 判存活，**不要轮询 `nohup ... &` 打印的 pid**——那是 shell wrapper，退了不代表任务完，轮询它会反复误报“已结束”。
+1. `MUSIC_RECORD_ROOT=/tmp/x .venv/bin/python3 -m pytest tests/` 全绿（amer1 上约 50 秒、106 个用例；端到端用例会把整条管道当子进程跑在沙箱里）。夹具只在这台机器上，别处克隆的仓库跑出来是一串 skipped——那不是全绿。假 SDK 在 `tests/fakeanth/`，签名要和 `provider_failover._call_anthropic` 的调用一致。
+2. 改过抓取器 → 拿真实站点跑到临时目录，看条数、`title` 非空、正文不重复（跨文章重复 body 靠肉眼看不出来，必须统计）。
+3. 改过 LLM 层 → 先 `--replay` 回放录制；需要新录制时 `rec_llm.py --fixtures --ids a,b --record tests/fixtures/llm`，**只跑必要的几篇**。
+4. 交付前三层对账：文档里引用的每个路径都存在（`ls`）；每个脚本的 `--help` 跑得通；cron `a889d709f680` 还在且 enabled。
+5. 改文档 / 注释必须跟代码同步，删东西前把 `SKILL.md` + `references/` + 测试一起扫一遍引用——文档引用和测试夹具引用同样算数（`gen_skill_site_table.py`、`tests/fixtures/recommend/` 都差点被当"零引用"删掉）。删完必须重跑测试。
 
-反过来，**改文档/注释时必须跟代码同步**：`grep -rn "9377" bin/` 会有命中在 docstring 和迁移说明里，这些是故意保留的“原来是什么”记录，不是漏网。只看命中数量会误判“还没改完”，得看每条命中的上下文。
-
-# 07:00 增量评分
-
-`daily_pipeline.py --if-needed` 在**报告已在 origin/main 且当天 processed.json 存在**时走 `incremental_update()`，不再全量重评：
-
-- 条目身份键 = `bin/url_norm.py:item_key()`：规范化 URL（http/https 同一、host 小写、去末尾 `/`、去 `utm_*`/`fbclid`/`gclid` 等、去 `#`、query 排序）；无 URL 时用 `site_id|artist|album`。
-- `process_reviews.py` 在 `processed.json` meta 写 `scored_keys`（已成功评分，含被删的 ≤2 分与预过滤条目）与 `score_error_keys`（评分失败）。失败条目带 `_score_error: true`，与真低分可区分。
-- 增量只评 `scored_keys` 以外的条目；`score_error_keys` 里的失败条目会被重试。已有条目分数原样复用，**已推送分数永不改变**。
-- 无新条目（含空尾巴 JSON、URL 变体）→ 不评分、不重写报告、不 commit、不 push，`scraped_raw.json` 恢复原样。
-- 新条目全部评分失败 → `processed.json` 与报告原样保留，不 push。
-- 有新条目 → 合并进 processed.json（meta 记 `incremental_runs`），重写报告，commit + push 一次（`music-recs: DATE incremental +N`）。
-- 旧版 processed.json（无 `scored_keys`）：以 04:00 的 scraped_raw.json 为已评集合，不重试失败。
-- 04:00 全量行为不变。测试：`python3 -m pytest tests/`。详见 `references/2026-10-14-incremental-0700.md`。
-
-# 评分 provider
-
-- **model id 只能实测，不能猜。** 候选名先从各自的 `/models` 接口列出来，再逐个真调一次——列表里有不等于套餐有：z.ai 的 `glm-5.3-flashx` 就在列表里，但真调返回 `1311: Your current subscription plan does not yet include access to GLM-5.3-FlashX`；只有 `glm-5.3-flash` 可用。MiniMax 正式名是 `MiniMax-M3.1-Flash`（无 `-Preview` 变体），正式名和 `-Preview` 都能调，响应回显的都是正式名。**先列再调，错的那些会把整个评分层打空。**
-- PROVIDERS 现有两个：MiniMax-M3.1-Flash 主 + GLM-5.3-Flash（z.ai Coding Plan，OpenAI 兼容，key/base_url 读 `~/.hermes/.env` 的 `GLM_API_KEY`/`GLM_BASE_URL`）兜底。两个都是 reasoning 模型：M3.1-Flash 在 /anthropic 端点返回 thinking 块在前、text 块在后（`_call_anthropic` 按 `block.type == "text"` 过滤，不会把推理当正文）；glm-5.3-flash 会把 max_tokens 吃进 `reasoning_content`，给小了会返回空 content + `finish_reason=length`，MAX_TOKENS=4096 是为此留的余量（实测 567 token 即 stop）。OpenAI 模式调用有全局 2s 节流（z.ai 对 RPM 敏感，实测 3 并发无节流时大面积 429 且 failover 来回打摆）。GLM 在 `MUSIC_RECORD_ROOT`（测试沙箱标记）下自动禁用，否则 tests/fakeanth 的「不联网」语义会被真网络调用破坏（曾致 test_failed_items_retried_successes_frozen 失败）。MiniMax Token Plan 用量上限是持续性 429（自检报「已达到 Token Plan 用量上限」），不是瞬时限流；2026-10-18 当天约 21:30 UTC 前后自行恢复。
-- **改 provider 后要扫全机残留，不只改代码里的那处。** 同一个 model id 同时住在：`bin/provider_failover.py`、安装版 skill 的 `scripts/provider_failover.py`、`SKILL.md` 正文、`~/.hermes/config.yaml`（含 `agent.reasoning_overrides` 的**键名**——它就是模型名，改值不改键会静默失效）、`~/.hermes/.env`、OpenViking 的 `ov.conf`。**扫的时候排除历史记录目录**（session 存档 / 记忆库 / git 历史）——那些地方出现旧名是正常的，改写它们没有收益。
-⚠️ **必须验证「主 provider 挂掉时能自动切走」，而不只是验证「两个 provider 现在都能用」。** 真实事故：主 provider 配额耗尽返回 429，当时还没有兜底 provider，109 条抓到的数据评分全部失败，报告输出「共整理 0 条乐评」——用户看到的和「站没发文」完全一样。**没有兜底 provider 时，一个持续性 429 就能让整份日报归零。** 改 provider 配置后要构造一次「主挂」来验证切走真的发生，不要只跑 `--self-check` 看两个都返回 200。
-
-⚠️ **评分超时已从 3300s 提到 7200s**：限流期间串行评分 121 条可超 55 分钟，TimeoutExpired 会把整批已完成评分作废（inc_out 在 finally 里被删）。
-- `bin/provider_failover.py` 调 `messages.create()` 时**不传 `temperature`**。anthropic SDK ≥1.0 已把该参数移出签名，传了直接 TypeError，评分全量失败且报告照旧 push（表现为“当天全是低分”）。改评分代码后先跑 `python3 bin/provider_failover.py --self-check`。
-- 改任何 `messages.create()` 入参后，`tests/fakeanth/` 里的假 SDK 签名要同步（`create(self, model, max_tokens, messages, **kw)`）。假 SDK 把旧入参写成必填时，每个用例都会以 TypeError 失败、`FAKE_LOG` 为空，断言拿到 0 次调用。`python3 -m pytest tests/` 必须全绿。
+⚠️ **端到端测试里要跑 watchdog（`--if-needed`）的沙箱必须有 `rss_merged.json`。** 没有它，watchdog 会按"补货"逻辑真的去抓全部站点。2026-12-04 踩过：两个用例对真实网站抓了 9 分钟、留了两个浏览器标签。测试夹具 `Sandbox.watchdog()` 现在对这个硬性断言。
 
 # 少问、多做
 
-用户已经明说「我不管那些，反正你保证每天的音乐推荐照常拉然后 push 到 GitHub」——**运维决策权在你手上，不是他的**。
+用户已经明说"我不管那些，反正你保证每天的音乐推荐照常拉然后 push 到 GitHub"——**运维决策权在你手上**。
 
 ## 判据：问之前先回答「他的答案会改变我要跑的命令吗？」
 
 会 → 问。不会 → 别问，做完一句话汇报。
 
-本会话里反复踩的坑是**拿 A/B/C 选项去问一个根本不需要授权的技术选型**。用户已经被同一件事问烦了：
-
-- 「保证每天照常拉就行」之后，你又问「加 swap 还是砍站还是上 Pi」
-- 用户已经说了「别搞了」「你直接跳过吧」，你还是反悔回去做 Pi 方案
-- 每轮结尾都抛「要我动手吗 / 你倾向哪个」，把「你保证」又变成了「你选」
-
-**触发词一出现就已经是决定了**：别搞了 / 算了 / 你直接 X / 不用问 / 我不管 / 随便。按字面执行，不要一边执行一边保留备选方案问你意见。
+触发词一出现就已经是决定了：别搞了 / 算了 / 你直接 X / 不用问 / 我不管 / 随便。按字面执行，不要一边执行一边保留备选方案问意见，也不要每轮结尾抛"要我动手吗 / 你倾向哪个"。
 
 ## 该自己拍板的
 
-- **保留策略、站点取舍、内存参数、调度时刻**：直接选一个可行方案做掉，事后一句话说清。
-- **可回滚的代码改动**（改 SCRIPTS、删站点、注释掉脚本）：直接做。删东西就 comment-out 而不是真删，并说清怎么恢复。
-- **环境探测**：跑一个 5 秒的 HTTP 请求来回答「这个站有没有 RSS」，比问「要不要我查一下」强得多。
-- **加 cron、改调度时刻**：用户说了具体时间就直接建。建完把时区换算算给他看，不要反问确认。
+- 保留策略、站点取舍、内存参数、调度时刻：直接选一个可行方案做掉，事后一句话说清。
+- 可回滚的代码改动：直接做；删东西说清怎么恢复。
+- 环境探测：跑一个 5 秒的请求，比问"要不要我查一下"强。
+- 加 cron、改调度时刻：用户说了具体时间就直接建，建完把时区换算算给他看。
 
 ## 必须先问的
 
 - **不可逆且影响生产**：改系统分区、加 swap、删用户数据、重写 git 历史、动 Pi 上用户密码保护的配置。
 - **会静默消耗用户资源**：对外大流量、长时间挖矿式重试。
+- **换模型 / 改会花钱的默认值**：用户指定过用哪个模型就别自作主张换，哪怕你觉得贵——把数字报给他，由他决定。
 
-## 一条边界：**你为了清场而做的事，也要授权**
+## 一条边界：你为了清场而做的事，也要授权
 
-本会话的真实教训：用用户给的密码往 Pi 上装了公钥，之后想「顺手撤掉保持干净」，命令超时被拦——而拦是对的。**我加的不等于我能删**。装公钥是用户授权的，撤公钥是另一个决定，同样要他点头。
-
-清理自己的临时文件不需要问（那是 hygiene 规则）；**动别人机器上的持久配置需要问**。
+用用户给的密码往 Pi 上装了公钥，之后想"顺手撤掉保持干净"，命令超时被拦——拦是对的。**我加的不等于我能删。** 清理自己的临时文件不需要问；动别人机器上的持久配置需要问。
 
 ## 撞到授权拦截就停
 
-命令被拦（`BLOCKED… the user did NOT consent` / `timed out without user response`）时：**当场停止，不换写法重试，不绕道达成同一结果**。把它当作用户拒答，并在回复里说清「这一步没做、等你一句话」。
-
-有个真实教训：为了让 cron 跑干净想去删 Pi 上的公钥，命令超时被拦。正确做法是停下来告知，而不是改成 grep/mv/ssh-copy-id 变体重试——**换工具达成同一个未授权结果，一样是越权**。
-
-同理，拿到密码（`liyifan/liyifan`）安装公钥后，**撤除它也需要用户点头**。临时凭据一旦用完就报告清楚现状，不要因为「我加的所以我能删」。
+命令被拦（`BLOCKED… the user did NOT consent` / `timed out without user response`）时：**当场停止，不换写法重试，不绕道达成同一结果**。换成别的工具达成同一个未授权结果，一样是越权。
 
 ## 降级要明说，不要静默
 
-内存不够而砍掉 3 个站时，必须在汇报里写清楚「哪些站没了、为什么、能不能恢复」。静默降级比报错更糟——用户会以为日报还是完整的。
+砍站、换兜底模型、跳过某个阶段，必须在汇报里写清楚"哪些没了、为什么、能不能恢复"。静默降级比报错更糟——用户会以为日报还是完整的。v2 的报告脚注会自动写出"未完成"的篇数，汇报时要带上。
 
 # 报进度时报范围，不要报印象
 
-“搞定了”必须落到**具体的数**，否则用户会替你查。反复问“是不是所有都搞定了”的信号是：上一条回答只说了总量而没分层。
-
-按下面三层报，一层一句话 + 一个数：
+"搞定了"必须落到具体的数，并且分层：
 
 | 层 | 范围 | 坏了的后果 |
 |---|---|---|
-| 出货层 | `SCRIPTS` 的 17 站（14 纯 HTTP + 3 Camofox） | 日报停产 |
-| 探索层 | 5 个 Camofox worker | 只少探索，日报无感 |
-| 旁支 | `_debug_*` / `retry_*` 等一次性脚本 | 无 |
+| 出货层 | `SCRIPTS` 的 17 站（14 纯 HTTP + 3 Camofox）+ 60 个 RSS 站 | 日报停产 |
+| 探索层 | 4 个 Camofox worker | 只少探索，日报无感 |
+| 旁支 | 一次性调试脚本 | 无 |
 
-⚠️ 「日报照常拉」不等于「和以前一样全」。被跳过的站要在汇报里点名，否则用户以为 74 站都在跑。
-
-已经踩过两次的坑：
-
-- **不要把“改了站点表的分类标签”说成“改了脚本”。** 两者是两件事；前者只改文档，后者才改代码。用户问“所有网址都处理好了吗”时，指的是后者。
-- **不要把未验证的推断说成实测。** 声称某个 fallback “调了必坏”之前，先确认那个分支真的在出货路径上——本例中 `downbeat` 的 9377 fallback 失败时返回 `None`，不会硬失败，而探索层脚本根本无人调用。“坏了”有很多种含义，出货层与非出货层的含义完全不同。
-- **发现误判要主动更正，不要等用户问。** 报错范围时先自己核一遍，出货/探索层要分开给数；发现自己上一条说大了，就在下一条开头直接说“我之前说 X 夸大了”，再给准确范围。
-
-分层的另一个用途：用户说“把没用的删了”时，先按上表归类再动手。删除只对**旁支**成立；探索层脚本虽然零引用，但对应站点仍在名单上，属于“待修”而不是“废弃”，静默删掉等于把可见的报错换成静默的能力缺失。
-
-## 零引用不等于废弃
-
-用户说「把没用的删了」时，先分层再动手。删除只对**旁支**（`_debug_*`、`retry_*` 等一次性脚本）成立。
-
-**误删过的真实例子**：`gen_skill_site_table.py` 在代码里零引用，grep 判定「无人调用」——但 SKILL.md 写着它是站点表的再生命令，改完 `sites.json` 必跑。**代码引用只是用法之一，文档引用同样算数。** 删之前把 `SKILL.md` + `references/` 一起扫一遍。
-
-探索层脚本虽然零引用，但站点仍在名单上，属于「待修」不是「废弃」，静默删掉等于把可见报错换成静默的能力缺失。
-
-删之前也报一句「这 N 个我还建议留着，因为 X」——用户可能对某个有感情。本轮就是这么把探索层和站点表生成器保下来的。
-
-## 删除后必须重跑测试
-
-删脚本会连坐测试 fixture。本轮删 11 个残留脚本后没出事，但同日另一个改动（prune 挂进 pipeline）就踩了：**测试从 8 passed 掉到 1 passed**。跑一遍 `pytest` 比推理便宜。
+- "日报照常拉"不等于"和以前一样全"。被跳过的站要点名。
+- 不要把"改了站点表的分类标签"说成"改了脚本"。
+- 不要把未验证的推断说成实测；先确认那个分支真的在出货路径上。
+- 发现自己上一条说大了，下一条开头直接更正，再给准确范围。
+- 报"多少张专辑"时先说清口径：报告 `###` 条目数、旁车里某天的发行数、台账里的发行数是三个不同的量。
 
 # 出事三命令
 
 ```bash
 hermes kanban list --tenant music
-ls /home/liyifan/music-record/2026/$(date +%m)/$(date +%Y-%m-%d)/
+ls /home/liyifan/music-record/$(TZ=Asia/Shanghai date +%Y)/$(TZ=Asia/Shanghai date +%m)/$(TZ=Asia/Shanghai date +%F)/
 git -C /home/liyifan/music-record log origin/main --oneline -5
 ```
 
-报告路径：`recommend/YYYY/MM/YYYY-MM-DD.md`  
-GitHub：https://github.com/pty819/music-record
+报告路径：`recommend/YYYY/MM/YYYY-MM-DD.md`（北京时间日期）  
+GitHub：https://github.com/pty819/music-record  
+出故障的完整排查法：`references/pipeline-diagnosis.md`。
 
 ## 「推送呢 / 日报出了没」= 只验 GitHub push 链路
 
-用户问「今天的音乐推送呢」「推送了没」「日报出了没」= **验收 GitHub push 这条链路**，别的一概不查。**用户明确说过：不关心你有没有主动联系他，只关心有没有 push 到 GitHub。**
-
-四路独立核验（缺一不可，因为 `.gitignore` 目录规则能让 push 成功而日报根本没进 tree）：
+用户问"今天的音乐推送呢"= 验收 push 这条链路，别的一概不查；他明确说过不关心你有没有主动联系他。报告**和旁车**都要在 origin/main 的 tree 里：
 
 ```bash
 cd /home/liyifan/music-record
 git ls-remote origin refs/heads/main                       # 远端 sha
 git rev-parse HEAD                                          # 本地 sha，两者必须相等
+git ls-tree -r --name-only origin/main -- recommend/YYYY/MM/YYYY-MM-DD.md recommend/YYYY/MM/YYYY-MM-DD.json   # 两个都必须有输出
 curl -s -o /dev/null -w '%{http_code}\n' "https://raw.githubusercontent.com/pty819/music-record/main/recommend/YYYY/MM/YYYY-MM-DD.md"   # 期望 200
-curl -s "https://api.github.com/repos/pty819/music-record/commits?path=recommend/YYYY/MM/YYYY-MM-DD.md&per_page=3" | grep -E '"sha"|"date"|"message"'   # 该文件的 commit 历史
 ```
 
-答复形态：一张四行核验表 + 报告链接 + 条数。**不要在表之外加无关段落。**
+答复形态：一张核验表 + 报告链接 + 各档条数。**不要在表之外加无关段落，不要以"要不要我改投递时段 / 换通道"结尾反问。** 投递段的细节在 `references/push-delivery-chain.md`，只在用户主动问"消息怎么没收到"时才查。
 
-⚠️ **别把投递段（微信主动推）混进这个答复。** 那不是验收项；提它等于把用户的简单问题答复杂了。**也不要以「要不要我改投递时段 / 换通道 / 加个 fallback」结尾反问**——这是运维决策，按本 skill「少问、多做」自己拍板并一句话汇报。
+## 「报告只有 0 条」先分清是哪一种 0
 
-执行段仍是根因层：报告没生成或 push 没发生时查 `~/.hermes/cron/executions.db` 的 `executions` 表（status=failed → 看 error；产物 md 只有几十字节且正文是 `GatewayUnavailableError` → 触发那一刻网关就没在跑）。
-
-（投递段 iLink 的平台前置条件与排障细节留在 `references/push-delivery-chain.md`；仅在用户主动问「消息怎么没收到」时才查。）
-
-## 补跑漏掉的一天
-
-漏了一天（触发时网关在崩溃循环 / 机器重启）时，**报告文件不存在 ≠ 补不上**：原始数据只留 3 天，但重抓一次就能补。
+报告是流水线的最后一步，抽取跑之前它不存在。先证明任务结束了，再谈产出：
 
 ```bash
-cd /home/liyifan/music-record
-PATH="$PWD/.venv/bin:$PATH" .venv/bin/python3 bin/daily_pipeline.py \
-  --date YYYY-MM-DD --days 1.5 --skip-swarm
-```
-
-- `--skip-swarm` 只关探索层，出货层照跑。
-- ⚠️ **别在一天内反复全量补跑**：每次全量都对全部条目真调主 provider，持续性 429 会让当晚 cron 只能从 GLM 兜底起。补一次就够；评分阶段 300+ 条约 45-55 分钟（~15-20s/条 ÷ 2 并发），期间看 `ls recommend/YYYY/MM/` 有没有出现新报告，**不要重复启动第二个实例**。
-- ⚠️ **RSS 窗口基准日要自己确认**：`grep -n 'fast-rss-scrape' bin/daily_pipeline.py` 看它有没有把 `--date` 透传给 `fast-rss-scrape.py`。**没透传的话窗口以「今天 UTC」为基准**，补跑旧日期会多含补跑当天到现在的条目——内容与「那天真跑了」的版本不完全一致，先知道这点再决定要不要采信。
-
-补完必做的三项验证（缺一项都不算补完）：
-
-```bash
-ls -l recommend/YYYY/MM/YYYY-MM-DD.md                                        # 报告生成
-git ls-tree -r --name-only origin/main -- recommend/YYYY/MM/YYYY-MM-DD.md    # 进了 origin/main 的 tree
-git checkout data/fluid_radio_archive.json                                    # RSS 层轮转还原
-```
-
-⚠️ **补跑是后台长任务，必须盯到结束并把报告推给用户**——把「已启动」当成交付是本类任务最常见的失败形态。至少要在跑完后自问一遍：报告落地了吗？进了 origin/main 吗？用户收到了吗？三问任一没答上就不能说「补上了」。确实无法盯完时，明说「还在跑，报告还没生成」，**绝不能在报告落地前说「已补好」**。
-
-**盯长任务要用后台进程管理，不要用 sleep 轮询。** 启动时用 `terminal(background=True, notify=True)`，随后用 `process_manage` 的 wait/poll 拿退出码；不要写 `while ...; do sleep 60; done` 的前台循环——它既占住一次工具调用到超时，又拿不到退出码。**收尾前先估算本轮还剩多少次工具调用**：评分阶段 300+ 条要 45-55 分钟，如果剩余预算不够盯到结束，就在还剩几次调用时启动一次长等待（而不是反复短轮询），并且在回复里把「已启动 + 未完成 + 预计完成时间 + 报告路径」一次说清，让用户能自己接着查。
-
-⚠️ **本 cron 任务的前台 `terminal` 调用会在 420 秒被工具层掐掉（不是管道自己超时）。** 2026-11-22 实测：直接前台跑 `bin/daily_pipeline.py --days 1.5` 整条被截断在抓取中途（`scraped_raw.json` 刚写完、评分未开始），报告没落地、没 push。**正确姿势是后台跑**：`terminal(background=True)` 启动，再用 `process_manage` 的 `wait` 轮询（每次上限 180 秒，超时就再 wait 一次）。管道总耗时抓取约 4-5 分钟 + 评分每条 15-20 秒 / 2 并发，300+ 条要 45-55 分钟。掐掉的第一次运行没有评分阶段开始，不烧 provider 配额，直接重跑即可。
-
-## 「报告只有 0 条 / 只有百来字节」先查 cron 还在不在跑
-
-用户看到日报空了第一反应是「内容太少」「站是不是白加了」。**报告文件是流水线的中间产物，评分阶段跑之前它本来就是空的**——先证明任务结束了，再谈产出。
-
-```bash
-# 1. 任务状态（SQLite 在 cron 目录里）
 python3 -c "
 import sqlite3
 db=sqlite3.connect('/root/.hermes/cron/executions.db'); db.row_factory=sqlite3.Row
-r=db.execute('SELECT status,started_at,finished_at,progress_at,error FROM executions ORDER BY rowid DESC LIMIT 1').fetchone()
-print(dict(r))"
-#   status=running → 还没跑完，此刻报告为空是正常的，别报故障
-#   status=failed  → 看 error 字段
-
-# 2. raw 目录里已经有数据 = 抓取阶段过了
-ls -lh 2026/10/$(date -u +%F)/     # rss_merged.json / scraped_raw.json 有体积 = 抓到了
+r=db.execute('SELECT status,started_at,finished_at,error FROM executions ORDER BY rowid DESC LIMIT 1').fetchone()
+print(dict(r))"                      # status=running → 还没跑完；failed → 看 error
+D=$(TZ=Asia/Shanghai date +%F)
+ls -lh /home/liyifan/music-record/${D:0:4}/${D:5:7}/$D/          # 有 rss_merged.json = 抓取阶段过了
+.venv/bin/python3 -c "
+import json,sys
+d=json.load(open(sys.argv[1])); m=d['meta']
+print('文章', len(d['articles']), '| 台账挡下', m.get('history_dropped'), '| 失败', len(m.get('error_keys') or []), '| 不完整', len(m.get('partial_keys') or []), '| LLM', m.get('llm'))" /home/liyifan/music-record/${D:0:4}/${D:5:7}/$D/processed.json
 ```
 
-⚠️ **只看报告文件会得到完全相反的结论。** 实测：20:04 的报告只有 169 字节写着「共整理 0 条乐评」，看起来像管道崩了；实际上 cron 20:00 启动、20:05 仍在 `running`，raw 目录里已经躺着 346K 的 `rss_merged.json`。用户拿这个空报告质疑站点数量，而真因是文件还没写完。
+| 现象 | 真因 |
+|---|---|
+| `processed.json` 不存在或没有 `articles` | 抓取 / 接入阶段就没出东西，或任务还没跑到 |
+| `error_keys` 很大，`errors` 里是 429 / Token Plan | LLM 配额耗尽，是"抽取的空"不是"抓取的空"；等配额窗口，或看兜底 provider 为什么没接住 |
+| 某站 0 条但无报错 | 月更 / 停更 / 落在窗口外，或反爬页返回 200 且 0 条（`references/2026-10-23-fastly-client-challenge.md`） |
 
-⚠️ **第二种「0 条」：抓到了，但评分阶段整批失败。** 抓取成功、评分全灭时，报告同样写「共整理 0 条乐评」——用户看到的和「没抓到」一模一样，但真因完全不同（provider 被拒，不是站点问题）。靠 `processed.json` 区分：
+问"昨天哪些站爬失败"时把三态分开报：抓取失败（日志里点名）/ 抓到但零产出 / 根本没跑到。证据在 cron 输出 `~/.hermes/cron/output/a889d709f680/*.md` 的 `## Response` 段，不要翻原始数据目录（只留 3 天）。
+
+## 补跑漏掉的一天
 
 ```bash
-.venv/bin/python -c "
-import json
-d=json.load(open('2026/10/$(date -u +%F)/processed.json'))
-items=d.get('items',[])
-print('抓到:',len(items))
-print('有分数:',sum(1 for i in items if i.get('score') not in (None,0)))
-print('评分失败标记:',sum(1 for i in items if i.get('_score_error')))
-"
+cd /home/liyifan/music-record
+nohup env -u https_proxy -u HTTPS_PROXY -u http_proxy -u HTTP_PROXY -u SSL_CERT_FILE \
+  .venv/bin/python3 bin/daily_pipeline.py --date YYYY-MM-DD --days 1.5 --skip-swarm > /tmp/backfill-YYYY-MM-DD.log 2>&1 < /dev/null &
 ```
 
-抓到 > 0 而「有分数」= 0 → 是 provider 被拒（MiniMax Token Plan 配额耗尽 429），
-报告里的 0 条是**评分**的空，不是**抓取**的空。MiniMax 429 是持续性配额耗尽、
-不是瞬时限流，恢复要等配额窗口；这也是配 GLM-5.3-Flash 兜底的理由——主 provider
-429 时自动切过去，报告不该再出现「抓到 N 条但 0 评分」。
-
-⚠️ 同理，**「某站没出货」不等于「那个站白加了」**。区分三件事：管道没跑完 / 站真的没更新（先跑 `references/site-investigation-methodology.md` 的 1b 节放宽 `--days`）/ 站还在但落在时间窗外（月更站在 `--days 1.5` 里必然 0 条）。
-
-## 问「昨天哪些站爬失败」——先分清三态，再回答
-
-「爬失败」「零产出」「当日未更新」是三件不同的事，报成一件就是误报。回答前先把每站归类：
-
-| 状态 | 判据 | 怎么发现 |
-|---|---|---|
-| **抓取失败** | 有 HTTP 错误码 / CF 挑战 / 超时 / 解析异常 | 抓取阶段的错误日志里点名了站点 |
-| **抓到了但零产出** | 请求 200、解析成功，条目数 0 | 该站在成功列表里但计数为 0 |
-| **当日未更新** | 管道根本没跑到该站，或报告没落地 | 该站既不在成功列表也不在失败列表 |
-
-**证据只可能在 cron 输出日志里，不要去翻原始数据目录。** 原始数据只留 3 天（`bin/prune_raw_data.py`），而 cron 输出永久保留：
-
-```bash
-ls -t ~/.hermes/cron/output/a889d709f680/*.md | head -3
-# 读最近一次的「## Response」段，里面逐站列了成功/失败/条数
-```
-
-任务结束后先看 `## Response` 段再下结论。**日志里写「0 error」不等于「每个站都有产出」**——HTML 层 17 个脚本全部无报错，同时可能有 11 个站正常抓取但零产出（站点停更或月更），这与「零个站失败」是两回事。**把两者都报出来：失败名单（带状态码/原因）+ 零产出名单（无错误、但没货）**。
-
-⚠️ **静默失败的站不会出现在错误列表里。** 反爬挑战页会返回 HTTP 200，feedparser 解析出 0 条且不报错——在日志里它表现为「成功但 0 条」。判断「零产出」是不是反爬，看该站是否有反爬指纹：返回 200 但条目数为 0、同时站点带反爬服务商（WAF / bot defense）特征。处理方式是**降级 TLS 指纹**（不带 ALPN/PHA 的 `ssl.create_default_context()`），不是加超时。参考 `references/2026-10-23-fastly-client-challenge.md`。
-
-## 用户拿内容数量质疑时，先答数字再答结论
-
-「就这点推荐内容？」这类提问出现在报告条目数远低于预期时。正确顺序：**先把站数分层报出来**（总站 / RSS 层 / HTML 层 / 本次实际出货条数），再说原因。不要先解释架构——用户问的是数量，架构回答不了「今天为什么只有 N 条」。
-
-⚠️ **报「多少张专辑」时同理：先说清去重键。** 归档条目数、唯一标题数、DB `albums` 表行数、「专辑 — 艺人」格式条目数是四个不同量级的数，差一个数量级很正常。报数字时带上键 + 一条查询语句，否则用户追问口径时你只能靠印象答。配方见 `references/archive-dedup-and-counting.md`。
-
-全天没 push：直接 `python3 bin/daily_pipeline.py --skip-scrape --skip-swarm`（RSS/HTML 已在就跳过抓取）。不要去 complete Verifier。
+- 补跑是长任务：盯到结束，把报告路径和 push 结果报给用户。**报告落地前绝不能说"已补好"。**
+- **一天内别反复全量补跑**，每次都真调 provider。
+- 成品保护（两条，都在日志里明说、都不 push）：① origin 上已有这一天的报告、而这次手里一篇文章都没有（原始数据被清理 / 抓取全挂）；② origin 上还是 **v1 的日报**（没有 `.json` 旁车），而这次需要 LLM 的文章里过半没抽到（配额用尽 / 网络挂）——残缺的 v2 报告不盖它，失败原因留在 `processed.json`，`--if-needed` 会接着重试，直到不再过半失败才换成 v2 报告。日志里对应 `status=all-failed`（新文章全败）/ `status=degraded`（有成功的但整体仍过半失败）。v2 自己出的报告不受第 ② 条限制——它带"未完成"脚注，重写只会更完整。
+- 完成后三项：报告落地；报告和旁车都在 origin/main 的 tree 里；`git checkout data/fluid_radio_archive.json` 还原轮转。
 
 # 用户要「推荐 N 张专辑」= 从当天报告里挑，不要重抓
 
-「帮我推荐10个专辑」这类请求的原料就是当天那份报告——**报告里已经有中文简评、风格标签、来源链接，不要重新联网抓站点**。
+原料就是当天那份报告和它的旁车 `.json`，不重新抓站、不重新评分。v2 起 `###` 标题是可信的"专辑 — 艺人"，结构化字段（分数、风格、来源、角色、合集出处）直接读旁车，比在 markdown 里正则稳。
 
-**挑选口径**（写出来给用户看，别让他追问公平性）：
-1. 先看评分分档：**最高档（杰出 9-10）条数 ≥ N 就全在最高档里挑；不足 N 才逐档往下补**（跨档之间同样保持风格错开，不要在第二档里堆同路子）。
-2. 同一档内**按风格互不重叠取样**——10 张全是自由爵士等于只推荐了 1 张。先统计各条目 `**风格**` 的首个标签，按标签去重后再补。
-3. 风格覆盖不足时宁可换条目，也不要重复同一路子的作者/编制。
-4. **当天条目数骤减通常是跨天历史去重在起作用，不是站点掉链子**：报告只收账本里没有的 URL。判据看 cron 输出 `## Response` 段的四段数（抓取总数 / 账本挡下 / 实际送评 / 评分保留）——挡下数大而保留数小就是去重生效，答复里要主动说清，否则用户看到条数腰斩会以为管道坏了。
-5. **要结构化字段（评分 / 风格 / 来源 / 中文简评）直接查 `data/music_archive.db` 的 `appearances` 表**，比在 markdown 里正则稳；逐字对齐仍以报告文件为准。解析与查询配方见 `references/curating-album-picks.md`。
-6. **问「仓里一共多少张专辑」时必须同时报去重键**（归档条目数 / 唯一标题 / DB `albums` 表 / 「专辑 — 艺人」格式条目是四个不同量级的数），并附一条查询语句。口径、量化配方与历史重复的根因见 `references/archive-dedup-and-counting.md`。
+1. 最高档条数 ≥ N 就全在最高档里挑；不足才逐档往下补。
+2. 同一档内按风格互不重叠取样——10 张全是自由爵士等于只推荐了 1 张。先统计各条目 `**风格**` 的首个标签，去重后再补。
+3. 当天条数骤减，先看脚注：是"未完成"（LLM 失败）还是"此前已推荐过"很多（台账在挡），答复里主动说清。
+4. 交付前逐条实测链接可达（非 200 的换成同档其它条目）；不要靠加请求头硬闯挑战页。
+5. 别用读文件工具的前 N 行当全量，按档位分段读。
 
-**输出格式**（每条 3-5 行，微信可读）：
-```
-**1. 艺人 — 专辑** ｜风格标签
-2-4 句中文简评（从报告的 `> ` 引言改写，保留最有信息量的细节：乐器编制、主题、编曲手法）
-https://来源链接
-```
-末尾可加「如果想换口味」备选 2-3 张（换维度而非同风格复选），并说明换的是哪个维度。
-
-⚠️ **报告里的 `### ` 标题不一定是「艺人 — 专辑」**：新闻稿式长标题、直接用曲名的、把主创写进标题的都有。挑选时以 `### ` 标题 + `**来源**` 链接共同确认真实条目，必要时从引言里回捞艺人名，不要把长标题当专辑名原样丢给用户。
-
-⚠️ **别用文件读工具的前 N 行当全量。** 杰出档通常有 30+ 条，单次读几百行会被截断——先定位档位标题再按段读，或用脚本切出整个档位（配方见 `references/curating-album-picks.md`）。
-
-⚠️ **交付前逐条实测链接可达（HTTP 200），不可达的条目直接换掉。** 报告里的链接是抓取当日记下的，站方后来挂上 WAF/Cloudflare 挑战就会把昨天的 200 变成今天的 403。批量用 `curl -L -o /dev/null -w '%{http_code}'`（带 Chrome UA）测一遍，非 200 的条目**换成同档其它站的条目**。不要靠加请求头硬闯挑战页：实测 progarchives.com 的 Review 页对普通 UA 和全套浏览器头一律返回 403 挑战页，浏览器渲染也停在挑战页——交付这种链接等于给用户一个点不开的入口。
+输出每条 3–5 行：`**N. 艺人 — 专辑** ｜风格标签` + 2–4 句中文简评（从 `> ` 改写）+ 来源链接。历史配方见 `references/curating-album-picks.md`。
 
 # 仓库里的 skill 副本 ≠ 安装的 skill
 
-`/home/liyifan/music-record/skills/music/music-daily-recs/SKILL.md`（仓库内）和
-`~/.hermes/skills/music/music-daily-recs/SKILL.md`（**实际被加载的那份**）是两个不同的文件，
-内容会分叉——仓库那份可能是旧的精简版，装好的那份累积了更多结论。
-
-**下一任 session 加载的是安装版。只改仓库那份 = 改动根本没被加载。**
-
-```bash
-diff <repo>/skills/music/music-daily-recs/SKILL.md \
-     ~/.hermes/skills/music/music-daily-recs/SKILL.md | head -40
-```
-
-`scripts/` 同理：安装版的 `scripts/` 是仓库 `bin/` 的副本，逐文件比对：
-
-```bash
-for f in <repo>/bin/*.py; do
-  b=$(basename $f)
-  diff -q "$f" ~/.hermes/skills/music/music-daily-recs/scripts/$b >/dev/null 2>&1 \
-    || echo "不一致: $b"
-done
-```
-
-改完仓库代码要把安装版同步过去（`cp` 即可），否则「仓库已改」不等于「生产已改」。
-
-**两处都要对**：生产 cron 跑的是**仓库**里的 `bin/`（prompt 里 `cd /home/liyifan/music-record`），
-而 skill 文档描述的是**安装版**——只改一边会留下「文档说 A、代码跑 B」的裂缝。
-
-### 同步方向按内容类型定，**references 走并集而非单向**
+`/home/liyifan/music-record/skills/music/music-daily-recs/SKILL.md`（仓库内）和 `~/.hermes/skills/music/music-daily-recs/SKILL.md`（**实际被加载的那份**）是两个文件。**下一任 session 加载的是安装版，只改仓库那份 = 改动根本没被加载。**
 
 | 内容 | 母版 | 流向 |
 |---|---|---|
-| `SKILL.md` 正文 | **安装版** | 安装版 → 仓库 |
-| `references/*.md` | **并集** | 双向：仓库独有的历史 reference 补回安装版，安装版独有的补进仓库 |
-| 代码（`bin/*.py`） | **仓库** | 仓库 → 安装版 |
+| `SKILL.md`、`references/*.md` | **安装版**（references 取并集） | 安装版 → 仓库 |
+| 代码 `bin/*.py` | **仓库**（生产 cron 跑的就是它） | 仓库 → 安装版 `scripts/` |
 
-理由：文档是结论的累积地，下一任 session 加载的是安装版；代码是生产本体，cron 跑的是仓库那份。
+两处都要对：代码只改仓库、文档只改装版，然后交给同步。**安装版 `scripts/` 里多出来的 `.py` 会被同步脚本补进仓库**——删旧脚本时两边一起删。
 
-**方向搞反的代价是静默的**：文档反了 = 改动没被加载；代码反了 = 仓库里的改动被安装版覆盖回去。
-所以改代码只改仓库、改文档只改装版，然后交给同步机制。
-
-⚠️ **references 走单向会造出断链。** 只做「安装版 → 仓库」时，仓库里独有的历史 reference 永远不会进安装版——而 `SKILL.md` 正文可能已经引用了它（实测：`SKILL.md` 引用了 `2026-10-14-incremental-0700.md`，该文件只在仓库树里存在，安装树断链）。**同步的是文件集合，不只是两边都有的那几个文件。**
-
-⚠️ **同步后必须验引用完整性，不能只看两边逐字节一致。** 一致 ≠ 完整：两边同步了同样的 23 个文件、正文也一致，但正文引用的某个 reference 若两边都没有，断链照样存在。判据是「正文引用的每个 reference 在本树都存在」。
-
-### 同步已自动化，不要靠「记得 cp」
-
-手工同步会漏。实测漂移规模：安装版 `SKILL.md` 累积到 37KB / 41 章节，仓库副本还停在
-10.8KB / 13 章节，**仓库从未收到过那些章节**；安装版 `scripts/` 也落后 4 个文件，
-其中 `prune_raw_data.py` 整个缺失。
-
-`bin/sync_skill_to_repo.py` + cron `skill-sync-to-github`（job `d129e61e3cc1`，`every 120m`，
-`no_agent`）负责：检测漂移 → 按母版方向同步 → git add/commit/push → 打印
-`SKILL_SYNCED: N changed -> pushed <hash>`。**无变化时 stdout 为空**，不投递、不制造噪音。
-
-详细流程、母版规则、验证方法（造真实漂移走完整链路，而不是只看脚本不报错）见
-`references/skill-repo-sync.md`。
-
-⚠️ **sync 提交的 message 会失真。** `sync_skill_to_repo.py` 的 add 范围是 `skills/music/music-daily-recs` + `bin` 两个目录——cron 跑的时候若 `bin/` 还留着未提交的代码改动（比如上一轮 cron 修了脚本但没来得及 commit），会被一起扫进 `chore(skill): 自动同步…` 提交，而 message 只列 skill 侧文件。查某段代码何时进的仓库，用 `git log --oneline --stat -- bin/<file>` 展开看，不要按 commit message grep。代码不会丢，只是回溯不到。
+同步是自动的（`bin/sync_skill_to_repo.py` + cron `skill-sync-to-github`，每 120 分钟，无变化时静默）。⚠️ 它的提交范围是 `skills/music/music-daily-recs` + `bin`，当时 `bin/` 里没提交的改动会被一起扫进 `chore(skill)` 提交，查某段代码何时进的仓库用 `git log --oneline --stat -- bin/<file>`。详见 `references/skill-repo-sync.md`。
 
 # 关键路径
 
 | 用途 | 路径 |
 |---|---|
-| 出货 | `bin/daily_pipeline.py` |
-| 07:00 补货 | `bin/daily_watchdog.py`（→ `daily_pipeline.py --if-needed` → `incremental_update()`） |
+| 出货 / 补货 | `bin/daily_pipeline.py`（`--if-needed`）；`bin/daily_watchdog.py` 只是它的包装 |
+| 接入 / 抽取 / 身份 / 渲染 / 台账 | `bin/rec_ingest.py` `rec_llm.py` `rec_identity.py` `rec_render.py` `rec_ledger.py` `rec_text.py` `rec_grammars.py` |
+| LLM 容错 | `bin/provider_failover.py`（无参数运行 = 连通性自检） |
 | URL 规范化 | `bin/url_norm.py` |
-| 增量测试 | `tests/test_incremental.py`（假 SDK `tests/fakeanth/` — 改 SDK 签名后先跑这里） |
-| RSS | `bin/fast-rss-scrape.py` |
-| HTML | `bin/scrape_html_parallel.py` |
-| 合并 | `bin/merge_scraped.py` |
-| 评分 | `bin/process_reviews.py` |
-| 报告 | `bin/generate_report.py` |
-| 探索 worker | `bin/kanban-swarm.py`（无 V/S） |
-| 浏览器 | `bin/camofox_client.py`（客户端）+ `camofox.service`（9377 常驻服务） |
-| 站点 | `data/sites.json` |
-| Skill | `~/.hermes/skills/music/music-daily-recs/SKILL.md` |
-| Python 环境 | `<repo>/.venv`（feedparser / bs4 / lxml / anthropic / websocket-client） |
-| Cron 04:00 | `music-daily-recs` / `a889d709f680`（`0 20 * * *` UTC） |
+| 抓取 | `bin/fast-rss-scrape.py`（RSS）、`bin/scrape_html_parallel.py`（HTML，`SCRIPTS` 须 = `HTML_SCRIPT_IDS`） |
+| 探索 worker | `bin/kanban-swarm.py`（无 V/S）；浏览器 `bin/camofox_client.py` + `camofox.service` |
+| 站点表生成 | `bin/gen_skill_site_table.py --write` |
+| 测试 | `tests/`（夹具在 `tests/fixtures/`，假 SDK 在 `tests/fakeanth/`） |
 | 数据清理 | `bin/prune_raw_data.py` |
+| Skill | `~/.hermes/skills/music/music-daily-recs/SKILL.md` |
+| Python 环境 | `<repo>/.venv`（feedparser / bs4 / lxml / anthropic；没有 pip，用 uv） |
 
-pitfalls、failover、VPN、站点诊断留 `references/`。不要把本文件再写成运行手册。
-
-跨天去重根因（HTML 层无跨天去重）、重复量化配方、「仓里多少张专辑」的三种口径见 `references/archive-dedup-and-counting.md`；报告条目数骤减 = 账本在挡，配方见 `references/curating-album-picks.md`。
-
+v2 的设计取舍、实测数字、迁移当天的记录与遗留事项见 `references/2026-12-04-article-to-release-rewrite.md`。浏览器层细节 `references/camofox-backend.md`；fluid_radio 存档货源 `references/2026-08-15-fluid-radio-archive-pick.md`；VPN / feedparser 超时 `references/feedparser-vpn-timeout-diagnosis.md`、`references/clash-tun-network.md`。不要把本文件再写成运行手册。

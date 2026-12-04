@@ -1,5 +1,9 @@
 # 部署模型与文件组织（2026-06-11 重构）
 
+> ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
+> `bin/` 现在是 51 个脚本（v2 新增 7 个 `rec_*.py`，删了 `process_reviews` / `generate_report` / `merge_scraped`）。安装版 `scripts/` 是同步脚本维护的**独立文件副本**，不是 symlink。
+> 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
+
 ## 最终结构
 
 ```

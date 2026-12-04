@@ -2,8 +2,7 @@ __pycache__/
 .config/music-recs/minimax_key
 
 # raw 抓取中间产物：可再生，按 retention 只保留 3 天。
-# 成品是 recommend/ 下的日报，报告条目数与 processed.json items 数逐日核对一致
-# （报告 ### 条目数 == processed.json items 数），raw 进仓库只是每天多几百 KB。
+# 成品是 recommend/ 下的日报和它的 .json 旁车（v2 起条目数以旁车为准），raw 进仓库只是每天多几百 KB。
 # 跟踪它还会和 prune_raw_data.py 的清理策略打架：文件被删 → git 记一条删除，
 # 第二天又被 git add 回来。成品报告不受影响，仍然完整跟踪。
 #
@@ -11,14 +10,15 @@ __pycache__/
 # v0.9 时代的历史日报 2026/04/2026-04-29.md，需要放行。那份报告已移到
 # recommend/2026/04/，raw 目录里不再有成品，所以直接排除整个目录即可。
 #
-# ⚠️ 必须写成 `/2026/`（带前导斜杠锚定仓库根），不能写 `2026/`。
+# ⚠️ 必须写成 `/20*/`（带前导斜杠锚定仓库根），不能写 `2026/` 或 `20*/`。
 # 无锚定的 `2026/` 匹配任意层级的同名目录，会连 `recommend/2026/` 一起排除，
 # 于是 `git add recommend/YYYY/MM/YYYY-MM-DD.md` 报 "ignored by one of your
 # .gitignore files" 并静默跳过——commit 照样成功、push 照样成功，
 # 但成品日报根本没进仓库。实测 2026-10-20 踩中：日报生成了却没被提交。
 # 判据：改 .gitignore 后跑 `git check-ignore -v recommend/YYYY/MM/YYYY-MM-DD.md`，
 # 应该没有任何输出（= 未被忽略）。
-/2026/
+# 2026-12-04 起由 `/2026/` 改成 `/20*/`：跨年不用再改这一行（`/2026/` 一到 2027 年就会放空 raw 目录）。
+/20*/
 
 # 根目录的历史残留：2026-07-25 的一次性抓取快照 + 一张无人引用的截图。
 # 0 处代码引用，是 debug 时代的遗留，不该进版本库。
@@ -30,3 +30,8 @@ __pycache__/
 # 重建方式：python3 bin/build_archive_db.py
 /data/music_archive.db
 /data/music_archive.db-*
+
+# 测试夹具是真实抓取产物 + 真实 LLM 录制（82 个站点的文章全文，约 1.9MB）。仓库是公开的，全文不进仓库；
+# 夹具只留在 amer1 的 <仓库>/tests/fixtures/，没有它的机器上相关用例会明确跳过（tests/conftest.py）。
+# 重建方法见 SKILL.md「改代码后怎么验真」。
+/tests/fixtures/
