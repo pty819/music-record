@@ -208,9 +208,10 @@ $PY bin/rec_render.py --date-dir 2026/12/2026-12-04                            #
 
 # LLM provider
 
-- 主 **MiniMax-M4**（Anthropic 兼容端点），兜底 **GLM-5.3-Flash**（z.ai Coding Plan）。配额类错误（429 / "Token Plan 用量上限"）不重试、立刻切换；其他错误每个 provider 重试 2 次再切；全挂才记为失败。**改 provider 配置后要构造一次"主挂"验证切走真的发生**，只跑 `python3 bin/provider_failover.py` 看两个都通不算数。
+- 主 **MiniMax-M4**（Anthropic 兼容端点），兜底 **GLM-5.3-Flash**（z.ai Coding Plan）。配额类错误（429 / "Token Plan 用量上限"）不重试、立刻切换，并且 **10 分钟内不再打这个 provider**（`QUOTA_RECHECK_S`，到点自动再探一次——主模型中途恢复就能接着用；冷却期里的失败原因会带上当初那条 429 原文）；**4xx 不重试**（参数 / 鉴权 / 订阅类错误重发不会变好，直接换下一个）；其他错误每个 provider 重试 2 次再切；全挂才记为失败。**改 provider 配置后要构造一次"主挂"验证切走真的发生**，只跑 `python3 bin/provider_failover.py` 看两个都通不算数（自检里的"可用"只在真实调用返回之后才下结论）。
+- ⚠️ **兜底每次运行限量**：兜底 provider 一次运行最多打 `FALLBACK_MAX_CALLS` 次（默认 **60**；环境变量 `MUSIC_RECORD_FALLBACK_MAX_CALLS`，0 = 完全不用兜底）。原因：兜底花的是用户另一套按周计额度的套餐——2026-12-04 实测 GLM Coding Plan（Pro）周额度已用 63%（12-09 重置）；而 MiniMax 的 Token Plan 触顶（2056）是要充值 / 升级才恢复的（10-25、11-09、12-04 都发生过）。不限定量的话，主模型被封顶的那天，一天几百次调用会整个挪到 GLM 上。到上限后剩下的文章记为失败，`processed.json` 的 `errors` 里写明"兜底 … 本次运行的调用上限（N）已到"，报告照成品保护处理。**放开到多少由用户决定，不要自作主张调大。**
 - ⚠️ **M4 是推理模型，而且不允许关思考**（`thinking.type="disabled"` → 400 `model requires adaptive thinking` (2013)；`budget_tokens` 也不被理会）。思考 token 算在 `max_tokens` 里：一篇 3,355 字符的年度榜单，8192 的预算被思考全吃光、正文一个字不出（104 秒，`thinking_tokens=8192`）。所以 `provider_failover` 的输出预算是 **8192 → 触顶就 ×4 → 上限 32768**（那一篇实测：输出 18,762 token，其中思考 16,692，210 秒）。到上限还被截断就返回残缺正文，`rec_llm.parse_response` 把已经完整的条目捞回来，并在报告脚注写明。
-- **Token Plan 和 hermes 网关共用。** 一天的量级：约 100–200 次调用、每次几千到两万输出 token。2026-12-04 重写当天，十几篇文章的试验就把配额打到了 429。**一天内不要重复全量跑**；调试用 `--replay` 回放录制，验证抽取链路一天至多一次真实全量。
+- **Token Plan 和 hermes 网关共用。** 一天的量级——文章数是实测的（2026-12-04，纯计数）：361 篇文章 → 台账挡下 155 篇 → **203 篇需要调 LLM，228 个正文块**（其中 110 条是 boomkat 在 v1 里从没处理过的积压，稳态会少，但还没有实测）。每次调用的 token 数因模型而异：M4 几千到两万输出 token、大半是思考；GLM-5.3-Flash 约 2k 输入 / 4.8k 输出。按 M4 跑完全量之前，一天的 token 总数只能估。2026-12-04 重写当天 05:35 UTC 起 MiniMax 一直返回 429 `已达到 Token Plan 用量上限`（和网关共用配额，分不清各自用了多少）。**一天内不要重复全量跑**；调试用 `--replay` 回放录制，验证抽取链路一天至多一次真实全量。
 - 用量会写进 `processed.json` 的 `meta.llm` 和报告脚注，报数时直接引用，不要估。
 - 失败原因不静默：每篇的 `errors` 都有人话原因（哪一段、哪个 provider、什么错），`meta.error_keys` 列出可重试的文章，`--if-needed` 见到非空就补货。
 - model id 只能实测，不能猜（先 `/models` 列出来再逐个真调）。改模型要扫全机残留并**排除历史记录目录**：仓库 `bin/provider_failover.py`（母版）、安装版 `scripts/`（镜像，会被同步覆盖）、本文件、`~/.hermes/config.yaml`、`~/.hermes/.env`、OpenViking 的 `ov.conf`。
@@ -384,7 +385,8 @@ print('文章', len(d['articles']), '| 台账挡下', m.get('history_dropped'), 
 | 现象 | 真因 |
 |---|---|
 | `processed.json` 不存在或没有 `articles` | 抓取 / 接入阶段就没出东西，或任务还没跑到 |
-| `error_keys` 很大，`errors` 里是 429 / Token Plan | LLM 配额耗尽，是"抽取的空"不是"抓取的空"；等配额窗口，或看兜底 provider 为什么没接住 |
+| `error_keys` 很大，`errors` 里是 429 / Token Plan | LLM 配额耗尽，是"抽取的空"不是"抓取的空"。MiniMax 的 2056 是套餐用完（要充值 / 升级），不是等一等就好的限流；兜底默认每次运行只接 60 次，之后的文章会带着"兜底 … 上限已到"失败——要更多就得用户点头调 `MUSIC_RECORD_FALLBACK_MAX_CALLS` |
+| `errors` 里是"不可重试的 4xx" / `(2013)` 之类 | 请求本身被接口拒绝（参数、鉴权、订阅、模型名），重试没用；看错误原文 |
 | 某站 0 条但无报错 | 月更 / 停更 / 落在窗口外，或反爬页返回 200 且 0 条（`references/2026-10-23-fastly-client-challenge.md`） |
 
 问"昨天哪些站爬失败"时把三态分开报：抓取失败（日志里点名）/ 抓到但零产出 / 根本没跑到。证据在 cron 输出 `~/.hermes/cron/output/a889d709f680/*.md` 的 `## Response` 段，不要翻原始数据目录（只留 3 天）。

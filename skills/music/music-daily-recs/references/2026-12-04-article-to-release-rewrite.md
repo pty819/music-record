@@ -64,6 +64,8 @@ v1 的模型是「**一个 URL = 一张专辑**」。v2 改成「**一篇文章 
 
 **兜底 GLM-5.3-Flash**（MiniMax 配额 429 时走这条路，2026-12-04 首次验证）：4 篇样本、6 次调用、输入 12,169 / 输出 28,794 token（思考 23,068）、321 秒；4 篇全部抽对（年度榜单 10 张、日文原名、古典乐评两段并一张），预算加倍触发 1 次。
 
+**额度是硬约束（2026-12-04 11:00 UTC 查 `api.z.ai/api/monitor/usage/quota/limit`）**：GLM Coding Plan 是 Pro 档，周额度已用 **63%**（12-09 重置），5 小时窗口 9%；MiniMax 的 Token Plan 从当天 05:35 UTC 起一直是 429 / 2056（10-25、11-09 也发生过，是要充值 / 升级才恢复的那种）。当天在生产台账下的真实规模（纯计数）：361 篇文章 → 台账挡下 155 篇 → **203 篇需要调 LLM、228 个正文块**，其中 boomkat 110 条（v1 每天只处理一小截，这批从没进过台账，是迁移带来的一次性积压）。也就是一次全量至少是 228 次 GLM 调用——所以没有做 GLM 全量跑，并且给兜底加了**每次运行限量**（`FALLBACK_MAX_CALLS`，默认 60）、给报过配额封顶的 provider 加了 **10 分钟冷却**、4xx 不再重试。放开多少由用户决定。
+
 **测试**：`tests/` 106 个用例约 50 秒全绿。夹具全是真实数据——12-04 的抓取产物、两份旧日报原件、7 份真实 LLM 响应录制（MiniMax-M4）；端到端用例把 `daily_pipeline.py` 当子进程跑在沙箱里（本地 bare origin、假 SDK 按 URL 回放录制）。
 
 **夹具不进仓库**：`pty819/music-record` 是公开仓库，而夹具（1.9 MB）是 82 个站点的文章全文和带全文的 LLM 录制——push 上去就等于替这些刊物公开发布全文，也和仓库自己的策略（raw 抓取产物不进仓库）相悖。所以 `tests/fixtures/` 被 `.gitignore` 排除，只留在 amer1 的 `/home/liyifan/music-record/tests/fixtures/`；没有夹具的机器上读夹具的用例会明确跳过（`conftest._real_fixtures_present`），`test_provider_budget` / `test_rec_grammars` / `test_rec_identity` 三个纯单元测试文件照常跑。夹具的重建方法：抓取产物从当天的 `YYYY/MM/YYYY-MM-DD/` 目录拷贝，LLM 录制用 `rec_llm.py --fixtures --ids … --record tests/fixtures/llm`。
@@ -90,7 +92,10 @@ v1 的模型是「**一个 URL = 一张专辑**」。v2 改成「**一篇文章 
 6. **同一张碟在长文两段里写成两个专辑名** → 漏成两张（`same_key` + `group_by_release`）。
 7. **台账静默为空**：根目录指错时台账是空的，跨日去重整体失效却没有任何提示。现在会打印警告。
 8. **HTTP 错误看不到响应体**：`_call_openai` 直接让 `urllib` 的 `HTTPError` 冒出来，`str(e)` 只有 `HTTP Error 400: Bad Request`——2026-10-09 的事故记录把这条列为头号教训，代码里却一直没改。现在响应体进异常文本（配额判断、`processed.json` 的 `errors`、自检输出都能看到原因）。
-9. **旁车被 `.gitignore` 挡住时 push 成功**：`git add` 打印 "ignored" 但退出码是 0。现在报告或旁车没进 index 就 `SystemExit`。
+9. **兜底不限量**：v1 起兜底就是整个接过去的。v2 每篇的调用更重（输出里带发行列表和思考）、篇数也更多（同一天 v1 处理了 96 条，v2 需要 203 篇 / 228 块），主模型被封顶的那天会把另一套按周计额度的套餐吃掉一大块。现在每次运行默认最多 60 次。
+10. **配额封顶后每篇再打一次 429**：配额是 provider 级的，一天几百篇一篇打一次既没意义也是在硬撞。现在报过一次就冷却 10 分钟，到点再探。
+11. **4xx 也重试**：2026-10-09 的事故记录把"订阅类错误不该重试"写成了教训，代码里一直没改。现在 4xx 直接换下一个 provider。
+12. **旁车被 `.gitignore` 挡住时 push 成功**：`git add` 打印 "ignored" 但退出码是 0。现在报告或旁车没进 index 就 `SystemExit`。
 
 ## 7. 一次事故（如实记录）
 
@@ -103,7 +108,7 @@ v1 的模型是「**一个 URL = 一张专辑**」。v2 改成「**一篇文章 
 - `data/music_archive.db` / `build_archive_db.py` 保留为分析工具（v2 的 `### 专辑 — 艺人` 格式它照样能解析），管道不再依赖它。
 - 安装版 `scripts/provider_failover.py.bak-20261204T000142` 是早先改 M4 时留下的备份，同步脚本不看 `.bak`，留在原地。
 - 没有任何真实录制带 `role=mention` 的输出，所以「合集提及」这条路径只用构造的条目测过。等拿到带列名的真实合集响应（配额恢复后 `rec_llm.py --fixtures --ids tc_year_in_review --record tests/fixtures/llm`）再补一个真实用例。
-- MiniMax Token Plan 在 2026-12-04 白天一直 429（与 hermes 网关共用配额）。M4 每篇的思考 token 上万，是 v1（M3.1-Flash）的数倍；是否长期用 M4 跑全量，由用户决定。
+- **没有做过一次按 M4 的真实全量**：重写当天 MiniMax 一直 429。M4 每篇的思考 token 上万，是 v1（M3.1-Flash）的数倍；是否长期用 M4 跑全量、兜底放开到多少，由用户决定。第一次真实全量（cron 2026-12-05 08:10）跑完后，把 `processed.json` 的 `meta.llm` 抄到这里替换掉上面的估计。
 
 ## 9. 回滚
 

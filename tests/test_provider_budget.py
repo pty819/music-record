@@ -23,6 +23,8 @@ def one_provider(monkeypatch):
     monkeypatch.setattr(pf, "_usage", {"calls": 0, "input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0,
                                        "seconds": 0.0, "budget_retries": 0})
     monkeypatch.setattr(pf.time, "sleep", lambda s: None)
+    monkeypatch.setattr(pf, "_quota_cooldown", {})
+    monkeypatch.setattr(pf, "_quota_error", {})
     return pf
 
 
@@ -85,6 +87,8 @@ def test_quota_error_switches_provider_without_retry(monkeypatch):
         {"name": "glm", "label": "GLM-5.3-Flash", "key": "g", "enabled": True}])
     monkeypatch.setattr(pf, "_active_provider", 0)
     monkeypatch.setattr(pf, "_error_log", [])
+    monkeypatch.setattr(pf, "_quota_cooldown", {})
+    monkeypatch.setattr(pf, "_quota_error", {})
     seen = []
 
     def fake_call(p, prompt, max_tokens, temperature):
@@ -123,3 +127,81 @@ def test_http_error_carries_the_response_body(monkeypatch):
     assert (text, provider) == (None, "all-failed")
     assert "HTTP 400 Bad Request" in note and "InvalidSubscription" in note
     assert "InvalidSubscription" in pf.get_error_log()[-1]
+
+
+def _two_providers(monkeypatch):
+    monkeypatch.setattr(pf, "PROVIDERS", [
+        {"name": "minimax", "label": "MiniMax-M4", "key": "k", "enabled": True},
+        {"name": "glm", "label": "GLM-5.3-Flash", "key": "g", "enabled": True}])
+    monkeypatch.setattr(pf, "_active_provider", 0)
+    monkeypatch.setattr(pf, "_error_log", [])
+    monkeypatch.setattr(pf, "_quota_cooldown", {})
+    monkeypatch.setattr(pf, "_quota_error", {})
+    monkeypatch.setattr(pf, "_fallback_calls", 0)
+    monkeypatch.setattr(pf, "_provider_stats", {p["name"]: {"ok": 0, "fail": 0} for p in pf.PROVIDERS})
+    monkeypatch.setattr(pf.time, "sleep", lambda s: None)
+    seen = []
+
+    def fake_call(p, prompt, max_tokens, temperature):
+        seen.append(p["name"])
+        if p["name"] == "minimax":
+            raise RuntimeError(QUOTA_429)              # 主模型：Token Plan 封顶（2026-12-04 的真实情形）
+        return '{"kind": "news", "releases": []}'
+
+    monkeypatch.setattr(pf, "_call", fake_call)
+    return seen
+
+
+def test_fallback_is_capped_per_run(monkeypatch):
+    """主模型被封顶的一整天不能整个挪到兜底上：兜底花的是用户另一套按周计额度的套餐
+    （2026-12-04 实测 GLM Coding Plan 周额度已用 63%）。到上限后剩下的调用明确失败，并写明是限量。"""
+    seen = _two_providers(monkeypatch)
+    monkeypatch.setattr(pf, "FALLBACK_MAX_CALLS", 2)
+    assert pf.call_text_with_failover("a") == ('{"kind": "news", "releases": []}', "glm", "")
+    assert pf.call_text_with_failover("b") == ('{"kind": "news", "releases": []}', "glm", "")
+    text, provider, note = pf.call_text_with_failover("c")
+    assert (text, provider) == (None, "all-failed")
+    assert "兜底 GLM-5.3-Flash 本次运行的调用上限（2）已到" in note and "用量上限" in note   # 主模型的原因也在
+    assert seen.count("glm") == 2                                    # 第 3 次没有再打兜底
+    assert pf.get_usage()["fallback_calls"] == 2
+
+
+def test_zero_means_no_fallback_at_all(monkeypatch):
+    seen = _two_providers(monkeypatch)
+    monkeypatch.setattr(pf, "FALLBACK_MAX_CALLS", 0)
+    assert pf.call_text_with_failover("x")[0] is None and "glm" not in seen
+
+
+def test_quota_error_puts_the_provider_on_cooldown(monkeypatch):
+    """报过 Token Plan 封顶的 provider 10 分钟内不再打：一天几百篇文章一篇打一次 429 既没意义也是在硬撞。
+    冷却期里的失败原因要带上当初那条 429 原文；冷却到了会再探一次（主模型中途恢复就能接着用）。"""
+    seen = _two_providers(monkeypatch)
+    monkeypatch.setattr(pf, "PROVIDERS", [pf.PROVIDERS[0]])          # 没有兜底：只看主模型的行为
+    monkeypatch.setattr(pf, "_provider_stats", {"minimax": {"ok": 0, "fail": 0}})
+    first = pf.call_text_with_failover("a")
+    second = pf.call_text_with_failover("b")
+    assert seen == ["minimax"] and first[0] is None and second[0] is None
+    assert "已达到 Token Plan 用量上限" in second[2] and "10 分钟内不再重试，到点自动再探" in second[2]
+    assert pf._quota_cooldown["minimax"] > pf.time.time()
+    pf._quota_cooldown["minimax"] = 0.0                              # 冷却到期
+    assert pf.call_text_with_failover("c")[0] is None and seen == ["minimax", "minimax"]
+
+
+def test_client_errors_are_not_retried(one_provider, monkeypatch):
+    """4xx 重发不会变好：不重试、不冷却，直接换下一个 provider。
+    2026-10-09 Ark 订阅过期（400 InvalidSubscription）就是每篇重试 2 次再切换，白等还刷屏。
+    错误文本是 2026-12-04 实测的 MiniMax 400 原文。"""
+    seen = []
+    monkeypatch.setattr(one_provider, "RETRIES", 2)
+
+    def fake_call(p, prompt, max_tokens, temperature):
+        seen.append(p["name"])
+        raise RuntimeError("Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', "
+                           "'message': 'invalid params, model \"MiniMax-M4\" requires adaptive thinking; "
+                           "thinking.type=\"disabled\" (including reasoning.effort=none) is not allowed (2013)'}}")
+    monkeypatch.setattr(one_provider, "_call", fake_call)
+    text, provider, note = one_provider.call_text_with_failover("x")
+    assert (text, provider) == (None, "all-failed") and "(2013)" in note
+    assert seen == ["minimax"]                                       # 只打了一次：没有重试
+    assert one_provider._quota_cooldown == {}                        # 也不是配额问题：不冷却
+

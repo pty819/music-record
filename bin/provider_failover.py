@@ -16,7 +16,8 @@ provider_failover.py — 多 LLM provider 容错层，供 rec_llm.py 使用。
 
 provider 定义：
   1. MiniMax-M4（Anthropic 兼容端点，api.minimaxi.com/anthropic）
-  2. GLM-5.3-Flash（z.ai Coding Plan，OpenAI 兼容）—— MiniMax 429 时兜底
+  2. GLM-5.3-Flash（z.ai Coding Plan，OpenAI 兼容）—— MiniMax 429 时兜底，但每次运行限量
+     （FALLBACK_MAX_CALLS，见下）：兜底花的是用户另一套按周计额度的套餐，不能整天地挪过去。
      ⚠️ 旧备 provider 火山 Ark CodingPlan 已于 2026-10-09 删除：订阅过期返回
      InvalidSubscription / HTTP 400，连续六天 0 次成功。新增 provider 往 PROVIDERS 追加即可。
 
@@ -33,6 +34,7 @@ provider 定义：
 """
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -120,6 +122,23 @@ RETRIES = 2  # 每个 provider 内重试次数（熔断后换 provider 也算一
 # budget_tokens 的实测结论见文件头，默认不限制。
 THINKING: dict = {}
 
+# 兜底 provider（PROVIDERS[1:]）每次运行的调用上限。
+# 兜底走的是用户的另一套套餐（GLM Coding Plan：Pro 档，按周计额度——2026-12-04 实测周额度已用 63%）。
+# 主模型被 Token Plan 封顶（429/2056，要充值才恢复）时，如果不限量，一天的几百次调用会整个挪到
+# 兜底上，等于悄悄吃掉用户另一套套餐。所以默认封顶：到顶后剩下的文章记为失败、不 push 残缺报告，
+# 等主模型配额恢复后重试。0 = 完全不用兜底；想放开就设大一点。
+# 2026-12-04 实测参考：GLM-5.3-Flash 每次调用输入约 2k / 输出约 4.8k token（其中思考约 3.8k）。
+FALLBACK_MAX_CALLS = int(os.environ.get("MUSIC_RECORD_FALLBACK_MAX_CALLS", "60"))
+_fallback_calls = 0            # 本次运行（进程内）已经打到兜底 provider 上的调用数
+_fallback_lock = threading.Lock()
+
+# 一个 provider 报了配额封顶（429 / Token Plan 上限）之后，这么多秒内不再打它。
+# 配额窗口不会秒级恢复；主模型封顶的一天里，一天几百篇文章一篇打一次 429 既没意义，也是在硬撞。
+# 到点后下一次调用会再探一次——主模型中途恢复就能接着用。
+QUOTA_RECHECK_S = 600
+_quota_cooldown: dict[str, float] = {}   # provider name → 冷却到什么时候
+_quota_error: dict[str, str] = {}        # provider name → 当初那条错误原文（冷却期里的失败原因要带上它）
+
 # OpenAI 兼容端点全局最小调用间隔（z.ai Coding Plan 对 RPM 敏感，实测 2s 串行全过）
 _OPENAI_MIN_INTERVAL_S = 2.0
 _openai_lock = threading.Lock()
@@ -162,12 +181,19 @@ def _note_usage(elapsed: float) -> None:
 
 
 def get_usage() -> dict:
-    return dict(_usage)
+    return {**_usage, "fallback_calls": _fallback_calls}
 
 
 def reset_usage() -> None:
+    global _fallback_calls
     for k in _usage:
         _usage[k] = 0.0 if k == "seconds" else 0
+    _fallback_calls = 0
+
+
+def fallback_capped() -> bool:
+    """兜底 provider 本次运行的调用额度（FALLBACK_MAX_CALLS）是否已用完。"""
+    return _fallback_calls >= FALLBACK_MAX_CALLS
 
 
 # ── 底层调用 ───────────────────────────────────────────────
@@ -285,6 +311,14 @@ def _is_quota_error(err_str):
     return any(s in str(err_str).lower() for s in quota_signals)
 
 
+def _is_permanent_error(err_str):
+    """4xx 客户端错误：同样的请求重发不会变好（参数非法 / 鉴权 / 订阅 / 模型不存在 / 请求过大）。
+    不重试，直接换下一个 provider；也不进冷却——它不是配额问题，下一篇可能就好了。
+    2026-10-09 Ark 订阅过期（400 InvalidSubscription）每篇都重试 2 次再切换，白等还刷屏。"""
+    m = re.search(r"(?:Error code: |HTTP )(\d{3})\b", str(err_str))
+    return bool(m) and m.group(1) in ("400", "401", "403", "404", "413", "422")
+
+
 def _record_error(label, err):
     _error_log.append(f"{time.strftime('%H:%M:%S')} {label}: {err}")
     del _error_log[:-100]
@@ -326,28 +360,52 @@ def call_text_with_failover(prompt_text, *, max_tokens=None, temperature=0.3):
     返回 (text | None, provider_name, note)：
       note == ""           正常
       note == "truncated"  输出到预算上限仍被截断，text 是残缺正文（调用方可打捞）
-      text is None         全部 provider 失败，note 是最后一条错误
-    配额类错误（429 / Token Plan 上限）立即切换不重试；输出预算用尽先加预算；
-    其他错误每个 provider 内重试 RETRIES 次再切换。
+      text is None         没有 provider 接住，note 写明是谁、为什么（含兜底限量 / 配额冷却）
+    配额类错误（429 / Token Plan 上限）立即切换不重试，且 QUOTA_RECHECK_S 内不再打这个 provider；
+    输出预算用尽先加预算；其他错误每个 provider 内重试 RETRIES 次再切换。
+    兜底 provider（PROVIDERS[1:]）每次运行最多打 FALLBACK_MAX_CALLS 次。
     """
-    global _active_provider
+    global _active_provider, _fallback_calls
     budget = max_tokens or MAX_TOKENS
     tried = 0
     idx = _active_provider
     partial = ""
     last_err = ""
+    capped = ""
+    cooling: set[str] = set()
+
+    def skip() -> None:
+        nonlocal tried, idx
+        tried += 1
+        idx = (idx + 1) % len(PROVIDERS)
 
     while tried < len(PROVIDERS):
         p = PROVIDERS[idx]
+        is_fallback = idx > 0
         if not p["enabled"] or not p["key"]:
-            tried += 1
-            idx = (idx + 1) % len(PROVIDERS)
+            skip()
+            continue
+        if is_fallback and fallback_capped():
+            capped = p["label"]       # 兜底额度用完：不打网络，直接看下一个（可能是主 provider）
+            skip()
+            continue
+        if time.time() < _quota_cooldown.get(p["name"], 0.0):
+            cooling.add(p["name"])    # 刚报过配额封顶，还在冷却期
+            skip()
             continue
 
         attempts = 0
         exhausted = False
+        why = f"重试{RETRIES}次仍失败"
         while attempts <= RETRIES:
+            if is_fallback and fallback_capped():   # 重试 / 加预算的过程中到了上限
+                capped = p["label"]
+                exhausted = True
+                break
             t0 = time.time()
+            if is_fallback:
+                with _fallback_lock:
+                    _fallback_calls += 1
             try:
                 text = _call(p, prompt_text, budget, temperature)
                 _note_usage(time.time() - t0)
@@ -370,9 +428,14 @@ def call_text_with_failover(prompt_text, *, max_tokens=None, temperature=0.3):
                 _record_error(p["label"], last_err)
                 _provider_stats[p["name"]]["fail"] += 1
                 if _is_quota_error(last_err):
-                    # 配额耗尽 → 立即切换，不重试
+                    # 配额耗尽 → 立即切换，不重试；并进入冷却期
+                    _quota_cooldown[p["name"]] = time.time() + QUOTA_RECHECK_S
+                    _quota_error[p["name"]] = last_err
                     switch_provider(f"配额/限流: {last_err[:80]}", to_idx=(idx + 1) % len(PROVIDERS))
                     exhausted = True
+                    break
+                if _is_permanent_error(last_err):
+                    why = "不可重试的 4xx"
                     break
                 attempts += 1
                 if attempts <= RETRIES:
@@ -381,13 +444,19 @@ def call_text_with_failover(prompt_text, *, max_tokens=None, temperature=0.3):
                     time.sleep(delay)
         # 重试用尽或配额错误 → 切下一个 provider
         if not exhausted:
-            switch_provider(f"{p['label']} 重试{RETRIES}次仍失败: {last_err[:80]}",
-                            to_idx=(idx + 1) % len(PROVIDERS))
-        tried += 1
-        idx = (idx + 1) % len(PROVIDERS)
+            switch_provider(f"{p['label']} {why}: {last_err[:80]}", to_idx=(idx + 1) % len(PROVIDERS))
+        skip()
 
-    # 一个 provider 都没调成（缺 key / 被沙箱禁用）时 last_err 是空的，不能让人对着空白猜
-    return None, "all-failed", last_err or "没有可用的 provider（缺 API key，或已被禁用）"
+    # 没有一个 provider 接住：把原因拼清楚。一个都没打成网络调用（都在冷却 / 兜底到顶 / 被沙箱禁用）时
+    # last_err 是空的，不能让人对着空白猜。
+    parts = [last_err] if last_err else []
+    for name in sorted(cooling):
+        parts.append(f"{next(x['label'] for x in PROVIDERS if x['name'] == name)} 配额封顶"
+                     f"（{_quota_error.get(name, '')[:160]}；{QUOTA_RECHECK_S // 60} 分钟内不再重试，到点自动再探）")
+    if capped:
+        # 明说兜底为什么没接住：是限量，不是兜底挂了
+        parts.append(f"兜底 {capped} 本次运行的调用上限（{FALLBACK_MAX_CALLS}）已到，不继续占用它的套餐")
+    return None, "all-failed", "；".join(parts) or "没有可用的 provider（缺 API key，或已被禁用）"
 
 
 def self_check():
@@ -413,7 +482,9 @@ def self_check():
             print(f"      探测: {'✅ 可用（返回 OK）' if ok else '⚠️ 能调通，但返回的不是 OK: ' + (text or '')[:80]}")
         except Exception as e:
             print(f"      探测: ❌ 不可用 — {str(e)[:400]}")
-    print(f"\n可用 {usable}/{len(PROVIDERS)}\n")
+    print(f"\n可用 {usable}/{len(PROVIDERS)}；兜底 provider 每次运行最多 {FALLBACK_MAX_CALLS} 次调用"
+          f"（MUSIC_RECORD_FALLBACK_MAX_CALLS；主 provider = {PROVIDERS[0]['label']}）\n" if len(PROVIDERS) > 1
+          else f"\n可用 {usable}/{len(PROVIDERS)}\n")
 
 
 if __name__ == "__main__":

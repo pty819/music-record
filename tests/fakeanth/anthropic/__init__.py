@@ -6,10 +6,11 @@ provider_failover.py `import anthropic` 时拿到的是这个模块（靠 PYTHON
 环境变量：
   FAKE_ANTHROPIC_LOG   每次调用追加一行 JSON：{url, max_tokens, part, result}
   FAKE_ANTHROPIC_MODE  recorded         没有录制响应的文章 → 返回一条通用的"新闻"响应（默认）
-                       quota            一律抛真实的 429 文本（Token Plan 用量上限）——配额类错误，
-                                        provider_failover 不重试、直接切换，所以每篇只调一次
+                       quota            一律抛真实的 429 文本（Token Plan 用量上限）——配额是 provider 级的：
+                                        报一次就进入冷却，整个进程只打一次
                        allfail          一律抛网络错误（会走完 RETRIES 次重试，慢；只在小样本上用）
-                       fail-unrecorded  有录制的照常回放，没录制的抛 429
+                       fail-unrecorded  有录制的照常回放，没录制的抛真实的 400（单篇的、不可重试的错误：
+                                        不重试、不冷却，所以每个块打一次）
   FAKE_ANTHROPIC_SLEEP 每次调用前睡几秒（测 flock）
 """
 import hashlib
@@ -27,6 +28,11 @@ _PART_RE = re.compile(r"这是长文章的第 (\d+)/(\d+) 段")
 # 2026-12-04 实测的 MiniMax 429 原文
 QUOTA_429 = ("Error code: 429 - {'type': 'error', 'error': {'type': 'rate_limit_error', 'message': "
              "'已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)'}}")
+
+# 2026-12-04 实测的 MiniMax 400 原文（当时试了 thinking.type="disabled"）
+BAD_REQUEST_400 = ("Error code: 400 - {'type': 'error', 'error': {'type': 'invalid_request_error', 'message': "
+                   "'invalid params, model \"MiniMax-M4\" requires adaptive thinking; thinking.type=\"disabled\" "
+                   "(including reasoning.effort=none) is not allowed (2013)'}}")
 
 
 class _Block:
@@ -90,8 +96,10 @@ class _Messages:
             raw = chunks[part - 1].get("raw") if part <= len(chunks) else None
         if mode == "allfail":
             raise RuntimeError("Connection error.")
-        if mode == "quota" or (mode == "fail-unrecorded" and raw is None):
+        if mode == "quota":
             result = "quota"
+        elif mode == "fail-unrecorded" and raw is None:
+            result = "bad_request"
         elif raw is None:
             raw = json.dumps({"kind": "news", "article_summary": f"（测试替身：{title or url} 没有真实录制响应）",
                               "releases": []}, ensure_ascii=False)
@@ -101,6 +109,8 @@ class _Messages:
                                ensure_ascii=False) + "\n")
         if result == "quota":
             raise RuntimeError(QUOTA_429)
+        if result == "bad_request":
+            raise RuntimeError(BAD_REQUEST_400)
         return _Message(raw)
 
 

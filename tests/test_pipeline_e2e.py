@@ -287,16 +287,17 @@ def test_url_variants_of_pushed_articles_are_not_new(tmp_path):
 
 
 def test_quota_exhaustion_is_reported_and_retried_on_the_next_run(tmp_path):
-    """MiniMax 配额中途用尽（2026-12-04 的真实事故）：有录制的 3 篇成功，其余失败。
-    报告照样出货并在脚注写明；下一次 watchdog 只重试失败的那几篇。"""
+    """一部分文章的调用被接口拒绝（真实的 400 原文；provider 级的配额封顶见 test_all_new_articles_failing_keeps_the_report
+    和 test_provider_budget）：有录制的 3 篇成功，其余失败。报告照样出货并在脚注写明；
+    下一次 watchdog 只重试失败的那几篇。"""
     sb = Sandbox(tmp_path, with_pod=False)
     got = assert_done(sb.full(mode="fail-unrecorded"))
     proc = sb.processed()
     failed = proc["meta"]["error_keys"]
     n_chunks = expected_chunks(sb.dd)
     assert len(failed) == NEED_LLM - POD_ARTICLES - 3
-    assert len(sb.calls()) == n_chunks                            # 配额错误不重试：每块只调一次
-    assert all("已达到 Token Plan 用量上限" in e for k in failed for e in proc["articles"][k]["errors"])
+    assert len(sb.calls()) == n_chunks                            # 4xx 不重试：每个块只调一次
+    assert all("(2013)" in e for k in failed for e in proc["articles"][k]["errors"])
     md = sb.report_path().read_text(encoding="utf-8")
     assert f"⚠ 未完成：{len(failed)} 篇抽取失败，下次运行自动重试" in md
     assert len(headings(md)) == got["kept"] and got["kept"] + len(repeat_lines(md)) == RELEASES
