@@ -437,6 +437,13 @@ def extract_article(article: dict, caller=None) -> dict:
                 out["dropped"].append({"artist": rel["artist"], "album": rel["album"], "reason": "mention"})
             continue
         out["releases"].append(rel)
+    if not out["releases"] and not out["mentions"] and kind in ("album_review", "multi_review"):
+        # 模型把文章判成乐评，却没给出（或没留下）任何一张发行——输出自相矛盾，不是"这篇文章没东西"。
+        # 2026-12-04 真实运行（GLM-5.3-Flash）：boomkat 的两篇单曲评述就这样一声不响地没了，
+        # 既不进推荐也不进资讯。改成 feature 让概要进"资讯与专题"，并在 dropped 里留痕。
+        out["kind"] = "feature"
+        if not out["dropped"]:
+            out["dropped"].append({"artist": "", "album": "", "reason": "no_release"})
     return out
 
 

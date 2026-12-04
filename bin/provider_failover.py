@@ -430,7 +430,8 @@ def call_text_with_failover(prompt_text, *, max_tokens=None, temperature=0.3):
                 if _is_quota_error(last_err):
                     # 配额耗尽 → 立即切换，不重试；并进入冷却期
                     _quota_cooldown[p["name"]] = time.time() + QUOTA_RECHECK_S
-                    _quota_error[p["name"]] = last_err
+                    # 留给冷却期里的失败原因用：去掉 request_id（每次都不一样，没有诊断价值，截断了还难看）
+                    _quota_error[p["name"]] = re.sub(r",\s*'request_id':\s*'[^']*'", "", last_err)
                     switch_provider(f"配额/限流: {last_err[:80]}", to_idx=(idx + 1) % len(PROVIDERS))
                     exhausted = True
                     break
@@ -452,7 +453,7 @@ def call_text_with_failover(prompt_text, *, max_tokens=None, temperature=0.3):
     parts = [last_err] if last_err else []
     for name in sorted(cooling):
         parts.append(f"{next(x['label'] for x in PROVIDERS if x['name'] == name)} 配额封顶"
-                     f"（{_quota_error.get(name, '')[:160]}；{QUOTA_RECHECK_S // 60} 分钟内不再重试，到点自动再探）")
+                     f"（{_quota_error.get(name, '')[:300]}；{QUOTA_RECHECK_S // 60} 分钟内不再重试，到点自动再探）")
     if capped:
         # 明说兜底为什么没接住：是限量，不是兜底挂了
         parts.append(f"兜底 {capped} 本次运行的调用上限（{FALLBACK_MAX_CALLS}）已到，不继续占用它的套餐")

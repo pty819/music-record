@@ -146,7 +146,7 @@ textura, syrphe
 
 一篇专辑乐评 → 1 张（primary）；一篇年度榜单 → N 张（合集中整段评述的是 primary，两句以上是 secondary，只被列名的是 mention，不打分）；一篇新闻 / 访谈 → 0 张，进报告的"资讯与专题"。
 
-**防瞎编是代码做的，不信任模型自述**：每条发行要么 `evidence` 能在正文里逐字找到（归一化后做子串匹配），要么艺人 / 专辑至少一个真的出现在标题或正文里，否则丢弃并记进 `dropped`。没给分或没写简评的降级成提及，不丢。
+**防瞎编是代码做的，不信任模型自述**：每条发行要么 `evidence` 能在正文里逐字找到（归一化后做子串匹配），要么艺人 / 专辑至少一个真的出现在标题或正文里，否则丢弃并记进 `dropped`。没给分或没写简评的降级成提及，不丢。模型把文章判成乐评却一张发行都不给（真实发生过：GLM 对两篇 boomkat 的单曲评述）→ 归进「资讯与专题」，`dropped` 里记 `no_release`，不一声不响地消失。
 
 **身份的宽容度**：同一张碟在长文的不同段、或不同站点会被写成两个专辑名（真实例子：`Daphnis et Chloé / Le sacre du printemps` 与 `Ravel: Daphnis et Chloé – Stravinsky: Le sacre du printemps`）。`rec_identity.same_key` 在艺人相同、专辑名只是写法不同时视为同一张；单词专辑名、"Album One / Album Two" 这种不合并。
 
@@ -211,7 +211,7 @@ $PY bin/rec_render.py --date-dir 2026/12/2026-12-04                            #
 - 主 **MiniMax-M4**（Anthropic 兼容端点），兜底 **GLM-5.3-Flash**（z.ai Coding Plan）。配额类错误（429 / "Token Plan 用量上限"）不重试、立刻切换，并且 **10 分钟内不再打这个 provider**（`QUOTA_RECHECK_S`，到点自动再探一次——主模型中途恢复就能接着用；冷却期里的失败原因会带上当初那条 429 原文）；**4xx 不重试**（参数 / 鉴权 / 订阅类错误重发不会变好，直接换下一个）；其他错误每个 provider 重试 2 次再切；全挂才记为失败。**改 provider 配置后要构造一次"主挂"验证切走真的发生**，只跑 `python3 bin/provider_failover.py` 看两个都通不算数（自检里的"可用"只在真实调用返回之后才下结论）。
 - ⚠️ **兜底每次运行限量**：兜底 provider 一次运行最多打 `FALLBACK_MAX_CALLS` 次（默认 **60**；环境变量 `MUSIC_RECORD_FALLBACK_MAX_CALLS`，0 = 完全不用兜底）。原因：兜底花的是用户另一套按周计额度的套餐——2026-12-04 实测 GLM Coding Plan（Pro）周额度已用 63%（12-09 重置）；而 MiniMax 的 Token Plan 触顶（2056）是要充值 / 升级才恢复的（10-25、11-09、12-04 都发生过）。不限定量的话，主模型被封顶的那天，一天几百次调用会整个挪到 GLM 上。到上限后剩下的文章记为失败，`processed.json` 的 `errors` 里写明"兜底 … 本次运行的调用上限（N）已到"，报告照成品保护处理。**放开到多少由用户决定，不要自作主张调大。**
 - ⚠️ **M4 是推理模型，而且不允许关思考**（`thinking.type="disabled"` → 400 `model requires adaptive thinking` (2013)；`budget_tokens` 也不被理会）。思考 token 算在 `max_tokens` 里：一篇 3,355 字符的年度榜单，8192 的预算被思考全吃光、正文一个字不出（104 秒，`thinking_tokens=8192`）。所以 `provider_failover` 的输出预算是 **8192 → 触顶就 ×4 → 上限 32768**（那一篇实测：输出 18,762 token，其中思考 16,692，210 秒）。到上限还被截断就返回残缺正文，`rec_llm.parse_response` 把已经完整的条目捞回来，并在报告脚注写明。
-- **Token Plan 和 hermes 网关共用。** 一天的量级——文章数是实测的（2026-12-04，纯计数）：361 篇文章 → 台账挡下 155 篇 → **203 篇需要调 LLM，228 个正文块**（其中 110 条是 boomkat 在 v1 里从没处理过的积压，稳态会少，但还没有实测）。每次调用的 token 数因模型而异：M4 几千到两万输出 token、大半是思考；GLM-5.3-Flash 约 2k 输入 / 4.8k 输出。按 M4 跑完全量之前，一天的 token 总数只能估。2026-12-04 重写当天 05:35 UTC 起 MiniMax 一直返回 429 `已达到 Token Plan 用量上限`（和网关共用配额，分不清各自用了多少）。**一天内不要重复全量跑**；调试用 `--replay` 回放录制，验证抽取链路一天至多一次真实全量。
+- **Token Plan 和 hermes 网关共用。** 一天的量级——文章数是实测的（2026-12-04，纯计数）：361 篇文章 → 台账挡下 155 篇 → **203 篇需要调 LLM，228 个正文块**（其中 110 条是 boomkat 在 v1 里从没处理过的积压，稳态会少，但还没有实测）。每次调用的 token 数因模型而异：M4 几千到两万输出 token、大半是思考（样篇实测，没有全量数）；GLM-5.3-Flash 在 2026-12-04 的生产运行里实测 20 次：平均 1.8k 输入 / 2.9k 输出（其中思考 2.4k），每次约 30 秒。**GLM 额度的换算（同一次运行前后查额度接口）**：约 20 次调用 ≈ 5 小时窗口 +9 个百分点、周额度 +2 个百分点（那段时间用户自己的用量分不开，只能算「约」）。照这个比例，一次不限量的全量（228 次）要吃掉一整个 5 小时窗口、周额度的 20% 上下——兜底默认 60 次 / 运行就是从这里来的。2026-12-04 重写当天 05:35 UTC 起 MiniMax 一直返回 429 `已达到 Token Plan 用量上限`（和网关共用配额，分不清各自用了多少）。**一天内不要重复全量跑**；调试用 `--replay` 回放录制，验证抽取链路一天至多一次真实全量。
 - 用量会写进 `processed.json` 的 `meta.llm` 和报告脚注，报数时直接引用，不要估。
 - 失败原因不静默：每篇的 `errors` 都有人话原因（哪一段、哪个 provider、什么错），`meta.error_keys` 列出可重试的文章，`--if-needed` 见到非空就补货。
 - model id 只能实测，不能猜（先 `/models` 列出来再逐个真调）。改模型要扫全机残留并**排除历史记录目录**：仓库 `bin/provider_failover.py`（母版）、安装版 `scripts/`（镜像，会被同步覆盖）、本文件、`~/.hermes/config.yaml`、`~/.hermes/.env`、OpenViking 的 `ov.conf`。
@@ -279,7 +279,7 @@ RSS 层（`fast-rss-scrape.py`）对所有站一致；HTML 层各站脚本的选
 
 测试绿不等于能出货。按顺序：
 
-1. `MUSIC_RECORD_ROOT=/tmp/x .venv/bin/python3 -m pytest tests/` 全绿（amer1 上约 50 秒、106 个用例；端到端用例会把整条管道当子进程跑在沙箱里）。夹具只在这台机器上，别处克隆的仓库跑出来是一串 skipped——那不是全绿。假 SDK 在 `tests/fakeanth/`，签名要和 `provider_failover._call_anthropic` 的调用一致。
+1. `MUSIC_RECORD_ROOT=/tmp/x .venv/bin/python3 -m pytest tests/` 全绿（amer1 上约 55 秒、111 个用例；端到端用例会把整条管道当子进程跑在沙箱里）。夹具只在这台机器上，别处克隆的仓库跑出来是一串 skipped——那不是全绿。假 SDK 在 `tests/fakeanth/`，签名要和 `provider_failover._call_anthropic` 的调用一致。
 2. 改过抓取器 → 拿真实站点跑到临时目录，看条数、`title` 非空、正文不重复（跨文章重复 body 靠肉眼看不出来，必须统计）。
 3. 改过 LLM 层 → 先 `--replay` 回放录制；需要新录制时 `rec_llm.py --fixtures --ids a,b --record tests/fixtures/llm`，**只跑必要的几篇**。
 4. 交付前三层对账：文档里引用的每个路径都存在（`ls`）；每个脚本的 `--help` 跑得通；cron `a889d709f680` 还在且 enabled。

@@ -53,6 +53,24 @@ def test_real_album_review_is_extracted_with_verbatim_evidence(art):
     assert r["dropped"] == [] and r["mentions"] == []
 
 
+def test_review_for_which_the_model_gives_no_release_is_not_silently_lost():
+    """2026-12-04 的真实运行（GLM-5.3-Flash）：boomkat 的单曲评述 'serpentwithfeet — sentinel' 被判成
+    album_review，却没有给出任何发行——不进推荐、不进资讯、dropped 也是空的，一声不响地没了。
+    模型输出自相矛盾时要留痕：改成 feature（概要进"资讯与专题"），dropped 记 no_release。
+    文章和概要都是那次运行里的真实数据。"""
+    from rec_ingest import build_articles
+
+    day = FIX / "day_2026-12-04"
+    a = next(x for x in build_articles(day)["articles"] if x["title"] == "serpentwithfeet — sentinel")
+    summary = ("Boomkat乐评评述serpentwithfeet新发行《sentinel》：融合R&B、福音与工业质感的吟唱式作品，"
+               "为其即将发行的EP预热。")
+    raw = json.dumps({"kind": "album_review", "article_summary": summary, "releases": []}, ensure_ascii=False)
+    r = extract_article(a, lambda prompt: (raw, "glm"))
+    assert r["error"] is None and r["releases"] == [] and r["mentions"] == []
+    assert r["kind"] == "feature" and r["article_summary"] == summary
+    assert r["dropped"] == [{"artist": "", "album": "", "reason": "no_release"}]
+
+
 def test_real_japanese_release_keeps_names_in_original_script(art):
     """mikiki 真实条目：旧管线把整条 '艺人『专辑』简介…' 当专辑名。"""
     r = extract_article(article(art, "mikiki_ghostkid"), replay("mikiki_ghostkid", art))
