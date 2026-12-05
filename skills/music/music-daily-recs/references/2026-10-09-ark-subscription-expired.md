@@ -1,7 +1,7 @@
 # 2026-10-09 火山 Ark 备 provider 订阅过期，已删除
 
 > ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
-> 这是历史事故记录，三条教训仍然成立。但 `provider_failover.py` 已重写：`_ark_key()` 删了；`provider_stats` 不再写进 `processed.json`（每篇用的是哪个 provider 记在文章的 `provider` 字段，用量记在 `meta.llm`）；provider 列表现在是 MiniMax-M4 + GLM-5.3-Flash 兜底。「低分物理删除」随 `process_reviews.py` 的 `LOW_SCORE_CUTOFF` 一起没了——v2 里没抽到结果的文章记在 `meta.error_keys`，下次运行重试。教训 1 提到的「看不到 error body」在 v2 已修：HTTP 错误会把响应体带进异常文本。
+> 这是历史事故记录，三条教训仍然成立。但 `provider_failover.py` 已重写：`_ark_key()` 删了；`provider_stats` 不再写进 `processed.json`（每篇用的是哪个 provider 记在文章的 `provider` 字段，用量记在 `meta.llm`）；provider 列表现在是 MiniMax-M3.1-Flash + GLM-5.3-Flash 兜底。「低分物理删除」随 `process_reviews.py` 的 `LOW_SCORE_CUTOFF` 一起没了——v2 里没抽到结果的文章记在 `meta.error_keys`，下次运行重试。教训 1 提到的「看不到 error body」在 v2 已修：HTTP 错误会把响应体带进异常文本。
 > 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
 
 ## 症状

@@ -15,20 +15,32 @@ provider_failover.py — 多 LLM provider 容错层，供 rec_llm.py 使用。
     全部 provider 失败时返回 (None, "all-failed", 最后的错误)。JSON 的解析与校验在 rec_llm.py 里做。
 
 provider 定义：
-  1. MiniMax-M4（Anthropic 兼容端点，api.minimaxi.com/anthropic）
+  1. MiniMax-M3.1-Flash（Anthropic 兼容端点，api.minimaxi.com/anthropic），
+     带 output_config.effort="medium"（见下面"思考强度"）
   2. GLM-5.3-Flash（z.ai Coding Plan，OpenAI 兼容）—— MiniMax 429 时兜底，但每次运行限量
      （FALLBACK_MAX_CALLS，见下）：兜底花的是用户另一套按周计额度的套餐，不能整天地挪过去。
      ⚠️ 旧备 provider 火山 Ark CodingPlan 已于 2026-10-09 删除：订阅过期返回
      InvalidSubscription / HTTP 400，连续六天 0 次成功。新增 provider 往 PROVIDERS 追加即可。
 
-输出预算（2026-12-04 实测，MiniMax-M4）：
-  M4 是推理模型，思考 token 算在 max_tokens 里，而且接口不允许关思考
+思考强度（2026-12-06 实测，MiniMax-M3.1-Flash）：
+  MiniMax 的 M4 和 M3.1-Flash 都是推理模型，而且都不允许关思考
   （thinking.type="disabled" → HTTP 400 "model requires adaptive thinking"(2013)）。
-  年度合集这类文章，思考会把 8192 全部吃光、正文一个字不出（stop_reason=max_tokens，
-  thinking_tokens=8192，耗时 104 秒）——旧代码只取 text 块，拿到空串就静默当失败。
-  现在：首次用 MAX_TOKENS；stop_reason=max_tokens 时预算 × TOKEN_BUDGET_STEP 重试
+  默认的自适应思考在 v2 的抽取任务上非常重：一篇 9 张发行的合集，M3.1-Flash 默认要
+  39,608 个输出 token（思考 37,200）、226 秒——Token Plan 很快就触顶（M4 同样，12-04 / 12-05 都是）。
+  实测唯一有效的旋钮是 Anthropic 的 output_config={"effort": ...}（REASONING_PARAMS）：
+                      合集（9 张，2 块）        新闻（1 块）
+    默认 adaptive      39,608 输出 / 226 秒      5,023 输出 / 37 秒
+    effort=low          2,465 输出 /  18 秒      1,135 输出 / 11 秒    简评偶尔短于 150 字
+    effort=medium       5,507 输出 /  34 秒      1,287 输出 / 15 秒    12 篇对照：名单 9 篇一致、没有变少
+  reasoning_effort / reasoning.effort / thinking.budget_tokens 这几种写法接口不报错，但也不理会。
+  ⚠️ 接口对漏传的参数同样不报错：REASONING_PARAMS 丢了不会有任何提示，只是 token 悄悄翻几倍。
+  tests/test_provider_budget.py 盯着这一点。
+
+输出预算：首次用 MAX_TOKENS；stop_reason=max_tokens 时预算 × TOKEN_BUDGET_STEP 重试
   （不占重试次数），到 TOKEN_BUDGET_MAX 仍被截断才返回残缺正文 + note="truncated"，
   由 rec_llm.parse_response 打捞已完整的部分。
+  ⚠️ 预算加倍是从头再想一遍，第一次的思考 token 是白烧的（默认自适应下一篇合集白烧 2 × 8192）。
+  带上 effort=medium 之后一般一次就够；这个机制留着兜底。
 
 使用：Python 侧直接 import；命令行无参数运行做连通性自检。
 """
@@ -82,15 +94,17 @@ def _glm_base_url():
 PROVIDERS = [
     {
         "name": "minimax",
-        "label": "MiniMax-M4",
+        "label": "MiniMax-M3.1-Flash",
         "api_mode": "anthropic",
         "base_url": "https://api.minimaxi.com/anthropic",
-        # 2026-12-04：从 MiniMax-M3.1-Flash 换成 MiniMax-M4（用户指定）。
-        # model id 来自 GET /v1/models 实测：列表里有 MiniMax-M4 / M3.1-Flash / M3 等，
-        # M4 在 /anthropic 端点真调 200。
+        # 2026-12-06：从 MiniMax-M4 改回 MiniMax-M3.1-Flash（用户决定：M4 随便跑跑就把
+        # Token Plan 用完）。只改这个 skill——hermes 网关和 OpenViking 的 M4 不在这次范围内。
+        # model id 是 v1（2026-10-19 起）用的正式名；2026-12-06 在 /anthropic 端点真调 200。
+        # 实测 M3.1-Flash 在默认自适应思考下和 M4 一样重，所以必须同时带 REASONING_PARAMS
+        # （output_config.effort=medium，见文件头"思考强度"）。
         # 注意它是推理模型：响应 content 数组会先出现 thinking 块再是 text 块，
-        # 思考 token 计入 max_tokens（见文件头的"输出预算"）。
-        "model": "MiniMax-M4",
+        # 思考 token 计入 max_tokens。
+        "model": "MiniMax-M3.1-Flash",
         "key": _minimax_key(),
         "enabled": True,
     },
@@ -118,9 +132,9 @@ TOKEN_BUDGET_MAX = 32768  # 预算上限；到顶仍被截断就用残缺正文
 TIMEOUT = 600             # 推理模型思考慢：实测一篇合集 210s；预算加到 32768 后还要更长
 RETRIES = 2  # 每个 provider 内重试次数（熔断后换 provider 也算一次整体重试）
 
-# 传给 anthropic 端点的额外参数。M4 不允许 thinking.type="disabled"；
-# budget_tokens 的实测结论见文件头，默认不限制。
-THINKING: dict = {}
+# 传给 anthropic 端点的额外参数。实测只有 output_config.effort 能调低 MiniMax 的思考量
+# （thinking.type="disabled" M4 和 M3.1-Flash 都拒绝；budget_tokens 被无视）。见文件头"思考强度"。
+REASONING_PARAMS: dict = {"output_config": {"effort": "medium"}}
 
 # 兜底 provider（PROVIDERS[1:]）每次运行的调用上限。
 # 兜底走的是用户的另一套套餐（GLM Coding Plan：Pro 档，按周计额度——2026-12-04 实测周额度已用 63%）。
@@ -216,7 +230,7 @@ def _call_anthropic(provider, prompt_text, max_tokens, temperature):
         model=provider["model"],
         max_tokens=max_tokens,
         messages=[{"role": "user", "content": prompt_text}],
-        **THINKING,
+        **REASONING_PARAMS,
     )
     u = getattr(message, "usage", None)
     _set_meta(
@@ -471,7 +485,9 @@ def self_check():
     print("=== provider_failover 自检 ===")
     usable = 0
     for i, p in enumerate(PROVIDERS):
-        print(f"  [{i}] {p['label']}  model={p['model']}  key={'有' if p['key'] else '无'}")
+        effort = REASONING_PARAMS.get("output_config", {}).get("effort") if p["api_mode"] == "anthropic" else None
+        print(f"  [{i}] {p['label']}  model={p['model']}" + (f"  effort={effort}" if effort else "")
+              + f"  key={'有' if p['key'] else '无'}")
         if not p["key"]:
             print("      探测: ❌ 无 key，跳过")
             continue

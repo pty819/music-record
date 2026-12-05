@@ -205,3 +205,38 @@ def test_client_errors_are_not_retried(one_provider, monkeypatch):
     assert seen == ["minimax"]                                       # 只打了一次：没有重试
     assert one_provider._quota_cooldown == {}                        # 也不是配额问题：不冷却
 
+
+def test_production_config_is_m31_flash_with_medium_effort():
+    """2026-12-06 用户决定：这个 skill 不用 MiniMax-M4，改回 M3.1-Flash（M4 随便跑跑就把 Token Plan 用完）。
+    实测 M3.1-Flash 默认自适应思考在 v2 的抽取任务上一样重（合集一篇 39,608 输出 token），
+    所以必须带着 output_config.effort=medium。改型号或改强度都要先实测，再改这里。"""
+    primary = pf.PROVIDERS[0]
+    assert (primary["model"], primary["api_mode"], primary["enabled"]) == ("MiniMax-M3.1-Flash", "anthropic", True)
+    assert pf.REASONING_PARAMS == {"output_config": {"effort": "medium"}}
+
+
+def test_anthropic_call_actually_sends_the_effort_parameter(monkeypatch):
+    """effort 必须真的进了请求：接口对不认识的参数不报错，漏传了不会有任何提示，只是 token 悄悄翻几倍。"""
+    import sys
+    import types
+
+    seen = {}
+
+    class _Messages:
+        def create(self, **kw):
+            seen.update(kw)
+            return types.SimpleNamespace(
+                content=[types.SimpleNamespace(type="text", text="OK")], stop_reason="end_turn", usage=None)
+
+    class _Client:
+        def __init__(self, **kw):
+            self.messages = _Messages()
+
+    fake = types.ModuleType("anthropic")
+    fake.Anthropic = _Client
+    monkeypatch.setitem(sys.modules, "anthropic", fake)
+    assert pf._call_anthropic(pf.PROVIDERS[0], "回复 OK", 2048, 0.3) == "OK"
+    assert seen["model"] == "MiniMax-M3.1-Flash"
+    assert seen["output_config"] == {"effort": "medium"}
+    assert seen["max_tokens"] == 2048 and "thinking" not in seen       # 不传 thinking：两个模型都不允许关
+
