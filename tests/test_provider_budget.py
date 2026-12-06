@@ -137,7 +137,6 @@ def _two_providers(monkeypatch):
     monkeypatch.setattr(pf, "_error_log", [])
     monkeypatch.setattr(pf, "_quota_cooldown", {})
     monkeypatch.setattr(pf, "_quota_error", {})
-    monkeypatch.setattr(pf, "_fallback_calls", 0)
     monkeypatch.setattr(pf, "_provider_stats", {p["name"]: {"ok": 0, "fail": 0} for p in pf.PROVIDERS})
     monkeypatch.setattr(pf.time, "sleep", lambda s: None)
     seen = []
@@ -152,24 +151,16 @@ def _two_providers(monkeypatch):
     return seen
 
 
-def test_fallback_is_capped_per_run(monkeypatch):
-    """主模型被封顶的一整天不能整个挪到兜底上：兜底花的是用户另一套按周计额度的套餐
-    （2026-12-04 实测 GLM Coding Plan 周额度已用 63%）。到上限后剩下的调用明确失败，并写明是限量。"""
+def test_fallback_is_not_capped(monkeypatch):
+    """fallback 链不设上限（2026-12-06 用户明确：「我们本来就是 fallback 链，谁让你设置上限了」）。
+    2026-12-04 我自作主张加的「每次运行最多 60 次」让 12-05 的日报丢了 27 篇。主模型封顶时，
+    兜底要接住全部调用——这里连打 200 次，一次都不能被限量拦下。"""
     seen = _two_providers(monkeypatch)
-    monkeypatch.setattr(pf, "FALLBACK_MAX_CALLS", 2)
-    assert pf.call_text_with_failover("a") == ('{"kind": "news", "releases": []}', "glm", "")
-    assert pf.call_text_with_failover("b") == ('{"kind": "news", "releases": []}', "glm", "")
-    text, provider, note = pf.call_text_with_failover("c")
-    assert (text, provider) == (None, "all-failed")
-    assert "兜底 GLM-5.3-Flash 本次运行的调用上限（2）已到" in note and "用量上限" in note   # 主模型的原因也在
-    assert seen.count("glm") == 2                                    # 第 3 次没有再打兜底
-    assert pf.get_usage()["fallback_calls"] == 2
-
-
-def test_zero_means_no_fallback_at_all(monkeypatch):
-    seen = _two_providers(monkeypatch)
-    monkeypatch.setattr(pf, "FALLBACK_MAX_CALLS", 0)
-    assert pf.call_text_with_failover("x")[0] is None and "glm" not in seen
+    monkeypatch.setattr(pf.time, "sleep", lambda s: None)
+    results = [pf.call_text_with_failover(f"prompt {i}") for i in range(200)]
+    assert all(r == ('{"kind": "news", "releases": []}', "glm", "") for r in results)
+    assert seen.count("glm") == 200 and seen.count("minimax") == 1      # 主模型只撞了一次 429，然后进冷却
+    assert not hasattr(pf, "FALLBACK_MAX_CALLS")                         # 机制本身已删除
 
 
 def test_quota_error_puts_the_provider_on_cooldown(monkeypatch):
