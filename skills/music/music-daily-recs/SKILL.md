@@ -286,7 +286,7 @@ RSS 层（`fast-rss-scrape.py`）对所有站一致；HTML 层各站脚本的选
 
 测试绿不等于能出货。按顺序：
 
-1. `MUSIC_RECORD_ROOT=/tmp/x .venv/bin/python3 -m pytest tests/` 全绿（amer1 上约 55 秒、113 个用例；端到端用例会把整条管道当子进程跑在沙箱里）。夹具只在这台机器上，别处克隆的仓库跑出来是一串 skipped——那不是全绿。假 SDK 在 `tests/fakeanth/`，签名要和 `provider_failover._call_anthropic` 的调用一致。
+1. `MUSIC_RECORD_ROOT=/tmp/x .venv/bin/python3 -m pytest tests/` 全绿（amer1 上约 55 秒、112 个用例；端到端用例会把整条管道当子进程跑在沙箱里）。夹具只在这台机器上，别处克隆的仓库跑出来是一串 skipped——那不是全绿。假 SDK 在 `tests/fakeanth/`，签名要和 `provider_failover._call_anthropic` 的调用一致。
 2. 改过抓取器 → 拿真实站点跑到临时目录，看条数、`title` 非空、正文不重复（跨文章重复 body 靠肉眼看不出来，必须统计）。
 3. 改过 LLM 层 → 先 `--replay` 回放录制；需要新录制时 `rec_llm.py --fixtures --ids a,b --record tests/fixtures/llm`，**只跑必要的几篇**。
 4. 交付前三层对账：文档里引用的每个路径都存在（`ls`）；每个脚本的 `--help` 跑得通；cron `a889d709f680` 还在且 enabled。
