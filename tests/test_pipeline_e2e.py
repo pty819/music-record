@@ -6,7 +6,7 @@ LLM   tests/fakeanth 的假 SDK：按文章 URL 回放真实录制的响应（�
       锁文件也在沙箱里，不会挡住生产的那一把。
 
 覆盖旧 tests/test_incremental.py 的全部场景（空尾巴、晚到的 Camofox 文件、URL 变体、全挂、失败重试、
-旧格式迁移），外加 v2 新增的：合集页合并、跨日台账跳过、旁车必须进仓库、空报告保护。
+旧格式迁移），外加 v2 新增的：合集页合并、跨日台账跳过、日报必须进仓库而旁车只留本地、空报告保护。
 
 这一天的真实数字（下面的断言用）：接入 361 篇文章；12-02 的日报已推过其中 5 篇；351 篇需要调 LLM；
 有真实录制的 3 篇（A Closer Listen 年度榜单 10 张、ProgArchives 1 张、Avant Music News 新闻 0 张）→ 11 张发行。
@@ -168,7 +168,7 @@ def items_of(path: Path) -> list[dict]:
 
 
 def test_full_run_on_the_real_day(tmp_path):
-    """2026-12-04 的真实抓取产物 → 一份 v2 日报 + 旁车，推到 origin。"""
+    """2026-12-04 的真实抓取产物 → 一份 v2 日报 + 旁车，日报推到 origin（旁车只留本地）。"""
     sb = Sandbox(tmp_path)
     got = assert_done(sb.full())
     proc = sb.processed()
@@ -227,8 +227,9 @@ def test_full_run_on_the_real_day(tmp_path):
     assert "⚠ 未完成" not in md and "📰 资讯与专题" in md
     side = json.loads(sb.sidecar_path().read_text(encoding="utf-8"))
     assert side["schema"] == 2 and len(side["releases"]) == RELEASES
+    # GitHub 上只放日报；旁车照常生成、留在工作区给台账用（2026-12-07 起不进仓库）
     rel_report, rel_side = (str(p.relative_to(sb.root)) for p in (sb.report_path(), sb.sidecar_path()))
-    assert {rel_report, rel_side} <= set(sb.origin_tree())
+    assert rel_report in set(sb.origin_tree()) and rel_side not in set(sb.origin_tree())
     # 旁车里是当天的全部发行（进主列表的 + 此前推过的）：数真实对象，不数日志行
     assert len(side["releases"]) == len(hs) + len(repeat_lines(md))
 
@@ -404,7 +405,8 @@ def test_mostly_failed_v2_run_never_replaces_a_legacy_report(tmp_path):
     r = sb.watchdog()                                                  # 配额恢复：失败的全部重试成功
     assert "status=updated" in r.stdout, r.stdout + r.stderr
     md = sb.report_path().read_text(encoding="utf-8")
-    assert sb.report_path().read_bytes() != legacy and f"recommend/{SUB}.json" in sb.origin_tree()
+    assert sb.report_path().read_bytes() != legacy and f"recommend/{SUB}.md" in sb.origin_tree()
+    assert f"recommend/{SUB}.json" not in sb.origin_tree() and sb.sidecar_path().exists()
     assert "⚠ 未完成" not in md and sb.processed()["meta"]["error_keys"] == []
 
 
@@ -421,18 +423,52 @@ def test_empty_day_never_overwrites_a_pushed_report(tmp_path):
     assert sb.report_path().read_bytes() == rep0 and sb.origin_commits() == commits
 
 
-def test_sidecar_blocked_by_gitignore_fails_the_push_loudly(tmp_path):
-    """2026-10-20 的真实事故换了种形态：.gitignore 把旁车 json 挡掉。必须失败，不能 push 一个缺件的提交。"""
+def test_report_blocked_by_gitignore_fails_the_push_loudly(tmp_path):
+    """2026-10-20 的真实事故：.gitignore 把日报挡掉。必须失败，不能 push 一个缺了成品的提交。"""
     sb = Sandbox(tmp_path, with_pod=False)
     gi = sb.root / ".gitignore"
-    gi.write_text(gi.read_text(encoding="utf-8") + "\nrecommend/**/*.json\n", encoding="utf-8")
+    gi.write_text(gi.read_text(encoding="utf-8") + "\nrecommend/**/*.md\n", encoding="utf-8")
     sb._git(["add", ".gitignore"], sb.root)
     sb._git(["commit", "-qm", "bad ignore"], sb.root)
     commits = sb.origin_commits()
     r = sb.full()
     assert r.returncode != 0
-    assert "没有进入 git index" in r.stdout + r.stderr and "recommend/2026/12/2026-12-04.json" in r.stdout + r.stderr
+    assert "没有进入 git index" in r.stdout + r.stderr and "recommend/2026/12/2026-12-04.md" in r.stdout + r.stderr
     assert sb.origin_commits() == commits and sb.report_path().exists()     # 报告在本地，没 push
+
+
+def test_sidecar_stays_local_and_never_reaches_origin(tmp_path):
+    """用户只要 GitHub 上整理干净的日报（2026-12-07）：json 旁车照常生成、留在工作区给台账用，但不进仓库。"""
+    sb = Sandbox(tmp_path, with_pod=False)
+    assert_done(sb.full())
+    tree = set(sb.origin_tree())
+    rel_report, rel_side = (str(p.relative_to(sb.root)) for p in (sb.report_path(), sb.sidecar_path()))
+    assert rel_report in tree and not any(p.startswith("recommend/") and p.endswith(".json") for p in tree)
+    assert sb.sidecar_path().exists()                                   # 本地还在
+
+    def ignored(rel: str) -> bool:
+        return sh(["git", "check-ignore", "-q", rel], sb.root, check=False).returncode == 0
+
+    assert ignored(rel_side) and not ignored(rel_report)                # 是被忽略，日报没被连带排除
+    # 台账照样读得到这一天：这一天的旁车被当成 v2 的结构化数据，而不是退回去解析 markdown
+    ledger = build_ledger(sb.root, date(2026, 12, 5))
+    assert ledger.stats()["days"] == 2 and ledger.stats()["legacy_days"] == 1
+
+
+def test_legacy_report_is_judged_by_date_not_by_sidecar(tmp_path):
+    """v1 / v2 按日期区分（LAST_V1_DAY），不看 origin 上有没有 json 旁车——旁车 2026-12-07 起不进仓库。"""
+    sb = Sandbox(tmp_path, with_pod=False)
+    for day in ("2026-12-04", "2026-12-06"):                            # 两份都没有旁车，只有日报
+        p = sb.root / "recommend" / "2026" / "12" / f"{day}.md"
+        p.write_text(f"# {day}\n", encoding="utf-8")
+    for c in (["add", "-A"], ["commit", "-qm", "reports"], ["push", "-q", "origin", "main"]):
+        sb._git(c, sb.root)
+    code = ("import sys; from datetime import date; import daily_pipeline as dp; "
+            "print([dp.legacy_report_on_origin(date.fromisoformat(x)) for x in sys.argv[1:]])")
+    env = sb.env()
+    env["PYTHONPATH"] = os.pathsep.join([str(REPO / "bin"), str(REPO / "tests" / "fakeanth")])
+    r = sh([sys.executable, "-c", code, "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"], sb.root, env)
+    assert r.stdout.strip() == "[True, False, False, False]", r.stdout + r.stderr
 
 
 def test_lock_blocks_a_second_run_without_touching_the_production_lock(tmp_path):

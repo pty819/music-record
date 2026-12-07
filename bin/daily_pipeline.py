@@ -3,7 +3,7 @@
 
 08:10（Asia/Shanghai）cron 跑整条：
   git pull → RSS → HTML → 接入成文章 → 跨日台账过滤 → LLM 抽取（每篇文章 → 它评述的 N 张发行）
-  → 同日合并 / 跨日抑制 → 报告（markdown + json 旁车）→ git push → 末尾 spawn Camofox worker
+  → 同日合并 / 跨日抑制 → 报告（markdown 进仓库；同名 json 旁车只留在本地）→ git push → 末尾 spawn Camofox worker
 
 增量 / watchdog 复用本脚本：
   - 缺报告 → 出货
@@ -48,6 +48,9 @@ LOCK_PATH = (ROOT / ".pipeline.lock") if os.environ.get("MUSIC_RECORD_ROOT") els
 _HERMES_HOME = Path.home() / ".hermes" / "hermes-agent"
 STUCK_STATUSES = ("blocked", "todo", "ready", "running", "review", "triage", "scheduled")
 SCHEMA = 2
+# v1（一个 URL = 一张专辑）时代出的日报到这一天为止；2026-12-05 起的日报都是 v2 出的。
+# 成品保护靠它区分 v1 / v2——不能看 origin 上有没有 json 旁车，旁车从 2026-12-07 起只留在本地。
+LAST_V1_DAY = date(2026, 12, 4)
 
 
 def _log(msg: str) -> None:
@@ -364,39 +367,40 @@ def incremental_update(d: date, date_dir: Path, *, skip_push: bool = False, max_
 
 def git_push_daily(d: date, msg: str | None = None) -> bool:
     report = report_path_for(d)
-    # 只提交成品：日报 + 它的 json 旁车 + 归档增量。raw 中间产物（date_dir 下的 rss_merged /
-    # processed / *_reviews.json）是可再生的中间态，按策略只保留 3 天，不进仓库。
+    # 只提交成品：日报 + 归档增量。两类 json 不进仓库：
+    #   - raw 中间产物（date_dir 下的 rss_merged / processed / *_reviews.json）：可再生的中间态，
+    #     按策略只保留 3 天。
+    #   - 日报旁边的 json 旁车：给 rec_ledger 跨日去重用的本地数据。GitHub 上只放整理干净的日报
+    #     （用户 2026-12-07 的要求；.gitignore 里有 /recommend/**/*.json）。它照常生成，只是不 add。
     #
-    # ⚠️ 必须的（日报、旁车）和可有可无的（归档增量）分两次 add：`git add a b c` 里只要有一个
-    # 路径不存在，整条命令就 fatal，a、b 也不会被加进去——日报明明生成了却报"没进 index"。
+    # ⚠️ 必须的（日报）和可有可无的（归档增量）分两次 add：`git add a b` 里只要有一个
+    # 路径不存在，整条命令就 fatal，a 也不会被加进去——日报明明生成了却报"没进 index"。
     # 归档文件只在当天抓过 fluid_radio 时才有变化，不能让它拖累成品。
-    required = [str(report.relative_to(ROOT)), str(json_path_for(d).relative_to(ROOT))]
+    run(["git", "add", "--", str(report.relative_to(ROOT))], check=False)
     # 被忽略的路径会让 git add 打印提示并以非零退出；这里不看它的退出码，
-    # 由下面的 git ls-files --error-unmatch 逐个确认成品真的进了 index。
-    run(["git", "add", "--", *required], check=False)
+    # 由下面的 git ls-files --error-unmatch 确认成品真的进了 index。
     run(["git", "add", "--", "data/fluid_radio_archive.json"], check=False)
     # ⚠️ `git add` 撞上 .gitignore 时会打印 "ignored by one of your .gitignore
     # files" 并跳过该文件，但退出码仍是 0 —— commit 照样成功、push 照样成功，
     # 成品日报却根本没进仓库。实测 2026-10-20 踩中：.gitignore 里无锚定的
     # `2026/` 把 recommend/2026/ 一起排除了。
-    # 所以 add 之后必须显式确认报告和旁车真的进了 index，否则直接失败。
-    for p in (report, json_path_for(d)):
-        rel = str(p.relative_to(ROOT))
-        tracked = subprocess.run(
-            ["git", "ls-files", "--error-unmatch", rel],
-            cwd=str(ROOT),
-            check=False,
-            capture_output=True,
-            text=True,
+    # 所以 add 之后必须显式确认报告真的进了 index，否则直接失败。
+    rel = str(report.relative_to(ROOT))
+    tracked = subprocess.run(
+        ["git", "ls-files", "--error-unmatch", rel],
+        cwd=str(ROOT),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if tracked.returncode != 0:
+        raise SystemExit(
+            f"❌ {rel} 没有进入 git index（多半被 .gitignore 挡住了）。\n"
+            f"   成品没进仓库，push 成功也不算数。\n"
+            f"   排查：git check-ignore -v {rel}\n"
+            f"   若命中 .gitignore 里的目录规则，记得加前导斜杠锚定到仓库根"
+            f"（如 `/2026/` 而不是 `2026/`），否则会连 recommend/ 下的成品一起排除。"
         )
-        if tracked.returncode != 0:
-            raise SystemExit(
-                f"❌ {rel} 没有进入 git index（多半被 .gitignore 挡住了）。\n"
-                f"   成品没进仓库，push 成功也不算数。\n"
-                f"   排查：git check-ignore -v {rel}\n"
-                f"   若命中 .gitignore 里的目录规则，记得加前导斜杠锚定到仓库根"
-                f"（如 `/2026/` 而不是 `2026/`），否则会连 recommend/ 下的成品一起排除。"
-            )
     # 日更提交不带日志
     for extra in list(date_dir_for(d).glob("*_log.txt")) + list(date_dir_for(d).glob("*.log")):
         run(["git", "reset", "HEAD", "--", str(extra.relative_to(ROOT))], check=False)
@@ -492,14 +496,13 @@ def report_on_origin(d: date) -> bool:
     return _on_origin(f"recommend/{d.strftime('%Y')}/{d.strftime('%m')}/{d.isoformat()}.md")
 
 
-def sidecar_on_origin(d: date) -> bool:
-    return _on_origin(f"recommend/{d.strftime('%Y')}/{d.strftime('%m')}/{d.isoformat()}.json")
-
-
 def legacy_report_on_origin(d: date) -> bool:
-    """origin 上有这一天的日报、却没有它的 json 旁车 —— v1（一个 URL = 一张专辑）时代出的。"""
-    return (not sidecar_on_origin(d)) and _on_origin(
-        f"recommend/{d.strftime('%Y')}/{d.strftime('%m')}/{d.isoformat()}.md")
+    """origin 上有这一天的日报，而它是 v1（一个 URL = 一张专辑）时代出的。
+
+    按日期判断（LAST_V1_DAY），不看有没有 json 旁车：旁车从 2026-12-07 起只留在本地、不进仓库，
+    origin 上 v1 和 v2 的日报旁边都没有它。
+    """
+    return d <= LAST_V1_DAY and report_on_origin(d)
 
 
 def _mostly_failed(proc: dict) -> bool:
@@ -632,8 +635,7 @@ def main(argv: list[str] | None = None) -> int:
                 spawn_swarm()
 
             # 清理 3 天前的原始抓取数据，只留 recommend/ 报告。
-            # 原始 JSON 是中间态：报告与 json 旁车已经覆盖成品信息，留在仓库里只会让
-            # commit 每天膨胀几百 KB。
+            # 原始 JSON 是中间态：报告已经覆盖成品信息，留在工作区里只会占地方。
             # 测试沙箱必须跳过：沙箱里的日期目录是固定 fixture，在 3 天保留窗口外，
             # prune 会把它们当成过期数据删掉。
             if os.environ.get("MUSIC_RECORD_ROOT"):

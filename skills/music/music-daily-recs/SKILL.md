@@ -5,10 +5,10 @@ category: music
 cron_job: music-daily-recs / a889d709f680（北京时间 08:10，Asia/Shanghai，agent 任务，投递微信）
 cron_watchdog: 补货没有独立 cron，需要时手动跑 bin/daily_pipeline.py --if-needed（有失败文章 / 晚到的尾巴文件时才动手）
 author: hermes-agent
-version: 12.0
+version: 12.1
 license: MIT
 created: 2026-05-07
-updated: 2026-12-04
+updated: 2026-12-07
 trigger_condition: cron 每天北京时间 08:10 自动；手动 `python3 bin/daily_pipeline.py`
 metadata:
   hermes:
@@ -28,7 +28,7 @@ metadata:
                   台账   rec_ledger      之前推过的文章直接跳过，不调 LLM
                   抽取   rec_llm         一篇文章 → 它实际评述的 N 张发行（逐张评分 + 中文简评）+ 代码校验
                   合并   rec_render      同日多站评同一张 → 一条；此前推过的 → 不进主列表
-                  报告   recommend/YYYY/MM/YYYY-MM-DD.md（给人看）+ 同名 .json（结构化旁车）
+                  报告   recommend/YYYY/MM/YYYY-MM-DD.md（给人看，进 GitHub）+ 同名 .json（结构化旁车，只留本地）
                   git push
                   末尾 spawn 4 个 Camofox worker（探索层，失败不挡出货）
                   末尾 prune_raw_data.py 清 3 天前的原始数据
@@ -63,7 +63,7 @@ hermes cron list | grep -i music       # 核对 job 还在、还 enabled
 
 ⚠️ **cron 的 agent 必须把管道放到后台跑再等**，前台 `terminal` 调用 420 秒会被工具层掐断（2026-11-22 实测：掐在抓取中途，报告没落地）。用 `terminal(background=True)` + `process_manage` 的 wait 轮询，**不要重复启动第二个实例**（有 flock，第二个会直接退出 0，看起来像跑过了）。抽取阶段的耗时见「LLM provider」。
 
-⚠️ **核对 push 不能只比 `HEAD == origin/main`**——`.gitignore` 能让 push 成功而日报根本没进 tree（2026-10-20 真实事故）。判据是报告**和旁车**都在 origin/main 的 tree 里，见「推送呢」一节。
+⚠️ **核对 push 不能只比 `HEAD == origin/main`**——`.gitignore` 能让 push 成功而日报根本没进 tree（2026-10-20 真实事故）。判据是报告在 origin/main 的 tree 里（旁边的 `.json` 旁车只留本地、不进仓库，tree 里没有它是对的），见「推送呢」一节。
 
 # 站点
 
@@ -161,7 +161,7 @@ textura, syrphe
 | 台账 | `rec_ledger.py` | 每次从 `recommend/` 重建：哪些 URL 推过、哪些发行推过（分 / 角色） | 否 |
 | 抽取 | `rec_llm.py` + `provider_failover.py` | 文章 → 发行；校验；长文分块后归并 | **是（唯一）** |
 | 身份 / 合并 | `rec_identity.py` | 身份键、同日合并（整篇乐评 > 合集评述 > 提及） | 否 |
-| 渲染 | `rec_render.py` | 当天视图：同日合并 → 跨日抑制 → 分档排序 → markdown + 旁车 JSON | 否 |
+| 渲染 | `rec_render.py` | 当天视图：同日合并 → 跨日抑制 → 分档排序 → markdown + 旁车 JSON（旁车只留本地） | 否 |
 | 主管线 | `daily_pipeline.py` | flock、抓取、增量、push 校验、prune | — |
 
 每个模块都能单独跑，`--help` 看参数：
@@ -180,8 +180,8 @@ $PY bin/rec_render.py --date-dir 2026/12/2026-12-04                            #
 | 文件 | 进 git？ | 内容 |
 |---|---|---|
 | `YYYY/MM/YYYY-MM-DD/processed.json` | ❌（3 天后清理） | v2，`meta.schema = 2`：逐篇文章的抽取结果（kind、概要、发行、提及、丢弃、失败原因）、`done_keys` / `error_keys` / `partial_keys`、LLM 用量。**抽取每完成一篇就落盘**，进程被杀 / 配额中途用尽不丢已完成的结果 |
-| `recommend/YYYY/MM/YYYY-MM-DD.md` | ✅ 永远 | 成品日报 |
-| `recommend/YYYY/MM/YYYY-MM-DD.json` | ✅ 永远 | 结构化旁车：每张发行的身份键、角色、分数、来源；提及；资讯文章。**台账靠它跨日去重**（markdown 标题行表达不了身份） |
+| `recommend/YYYY/MM/YYYY-MM-DD.md` | ✅ 永远 | 成品日报。**GitHub 上只放它** |
+| `recommend/YYYY/MM/YYYY-MM-DD.json` | ❌（只留本地，不删） | 结构化旁车：每张发行的身份键、角色、分数、来源；提及；资讯文章。**台账靠它跨日去重**（markdown 标题行表达不了身份）。它不是成品，`.gitignore` 的 `/recommend/**/*.json` 挡着它；哪一天的旁车丢了，台账退回解析那一天的日报 markdown |
 | `YYYY/MM/YYYY-MM-DD/processed.v1.json` | ❌ | 迁移当天自动改名留下的旧格式文件，不用管 |
 
 # 报告结构
@@ -271,12 +271,14 @@ RSS 层（`fast-rss-scrape.py`）对所有站一致；HTML 层各站脚本的选
 
 | 路径 | 进 git？ | 为什么 |
 |---|---|---|
-| `recommend/YYYY/MM/YYYY-MM-DD.md` + `.json` | ✅ 永远 | 成品：给人看的日报 + 给台账用的旁车 |
+| `recommend/YYYY/MM/YYYY-MM-DD.md` | ✅ 永远 | 成品：给人看的日报。**GitHub 上只放它** |
+| `recommend/YYYY/MM/YYYY-MM-DD.json` | ❌（只留本地） | 给台账用的旁车，不是成品；`.gitignore` 的 `/recommend/**/*.json` 挡着它 |
 | `bin/` `skills/` `tests/` `data/sites.json` `data/fluid_radio_archive.json` | ✅ 永远 | 代码、文档、站点配置、fluid_radio 的存档货源 |
 | `data/music_archive.db` | ❌ | 可选的分析工具（`python3 bin/build_archive_db.py` 从 `recommend/` 全量重建）。**管道不再依赖它**——去重走 `rec_ledger`，每次从成品重建，不落盘 |
 | `YYYY/MM/YYYY-MM-DD/` 下的抓取与中间产物 | ❌ | 可再生；只留 3 天，`prune_raw_data.py` 出货后自动清（年份目录不写死，跨年不用改） |
 
 - 调试必须在设了 `MUSIC_RECORD_ROOT` 的沙箱里跑，否则会真的去抓线上站点、往生产仓库写当天目录、轮转 `data/fluid_radio_archive.json`。沙箱里同时会：跳过清理、跳过看板清理、用自己的锁文件、禁用真实兜底 provider。
+- **GitHub 上只放整理干净的日报**：`recommend/` 下的 `.json` 旁车、raw 抓取产物、测试夹具都不进仓库（用户 2026-12-07：「我只需要这个整理干净的 md」）。v2 上线时我把旁车当成成品提交了三天（12-05 ~ 12-07），已停止跟踪。新增任何文件前先分清它是成品还是中间产物，后者不提交。
 - **`.gitignore` 的目录规则必须锚定到仓库根**（`/20*/` 而不是 `20*/`），否则 `recommend/2026/` 会被一起排除。修完用 `git check-ignore -v recommend/YYYY/MM/YYYY-MM-DD.md` 确认无输出。
 - 跑过 RSS 层之后 `git checkout data/fluid_radio_archive.json` 还原轮转，除非真要提交这次轮转。
 - 测试夹具是 `tests/fixtures/` 下的**真实**数据（12-04 的抓取产物、两份旧日报原件、真实 LLM 响应录制）。不手写"看起来像"的样本。
@@ -286,7 +288,7 @@ RSS 层（`fast-rss-scrape.py`）对所有站一致；HTML 层各站脚本的选
 
 测试绿不等于能出货。按顺序：
 
-1. `MUSIC_RECORD_ROOT=/tmp/x .venv/bin/python3 -m pytest tests/` 全绿（amer1 上约 55 秒、112 个用例；端到端用例会把整条管道当子进程跑在沙箱里）。夹具只在这台机器上，别处克隆的仓库跑出来是一串 skipped——那不是全绿。假 SDK 在 `tests/fakeanth/`，签名要和 `provider_failover._call_anthropic` 的调用一致。
+1. `MUSIC_RECORD_ROOT=/tmp/x .venv/bin/python3 -m pytest tests/` 全绿（amer1 上约 55 秒、114 个用例；端到端用例会把整条管道当子进程跑在沙箱里）。夹具只在这台机器上，别处克隆的仓库跑出来是一串 skipped——那不是全绿。假 SDK 在 `tests/fakeanth/`，签名要和 `provider_failover._call_anthropic` 的调用一致。
 2. 改过抓取器 → 拿真实站点跑到临时目录，看条数、`title` 非空、正文不重复（跨文章重复 body 靠肉眼看不出来，必须统计）。
 3. 改过 LLM 层 → 先 `--replay` 回放录制；需要新录制时 `rec_llm.py --fixtures --ids a,b --record tests/fixtures/llm`，**只跑必要的几篇**。
 4. 交付前三层对账：文档里引用的每个路径都存在（`ls`）；每个脚本的 `--help` 跑得通；cron `a889d709f680` 还在且 enabled。
@@ -359,13 +361,13 @@ GitHub：https://github.com/pty819/music-record
 
 ## 「推送呢 / 日报出了没」= 只验 GitHub push 链路
 
-用户问"今天的音乐推送呢"= 验收 push 这条链路，别的一概不查；他明确说过不关心你有没有主动联系他。报告**和旁车**都要在 origin/main 的 tree 里：
+用户问"今天的音乐推送呢"= 验收 push 这条链路，别的一概不查；他明确说过不关心你有没有主动联系他。报告要在 origin/main 的 tree 里（旁边的 `.json` 旁车只留本地，tree 里**不该**有它）：
 
 ```bash
 cd /home/liyifan/music-record
 git ls-remote origin refs/heads/main                       # 远端 sha
 git rev-parse HEAD                                          # 本地 sha，两者必须相等
-git ls-tree -r --name-only origin/main -- recommend/YYYY/MM/YYYY-MM-DD.md recommend/YYYY/MM/YYYY-MM-DD.json   # 两个都必须有输出
+git ls-tree -r --name-only origin/main -- recommend/YYYY/MM/YYYY-MM-DD.md   # 必须有输出（.json 不在 tree 里是对的）
 curl -s -o /dev/null -w '%{http_code}\n' "https://raw.githubusercontent.com/pty819/music-record/main/recommend/YYYY/MM/YYYY-MM-DD.md"   # 期望 200
 ```
 
@@ -408,12 +410,12 @@ nohup env -u https_proxy -u HTTPS_PROXY -u http_proxy -u HTTP_PROXY -u SSL_CERT_
 
 - 补跑是长任务：盯到结束，把报告路径和 push 结果报给用户。**报告落地前绝不能说"已补好"。**
 - **一天内别反复全量补跑**，每次都真调 provider。
-- 成品保护（两条，都在日志里明说、都不 push）：① origin 上已有这一天的报告、而这次手里一篇文章都没有（原始数据被清理 / 抓取全挂）；② origin 上还是 **v1 的日报**（没有 `.json` 旁车），而这次需要 LLM 的文章里过半没抽到（配额用尽 / 网络挂）——残缺的 v2 报告不盖它，失败原因留在 `processed.json`，`--if-needed` 会接着重试，直到不再过半失败才换成 v2 报告。日志里对应 `status=all-failed`（新文章全败）/ `status=degraded`（有成功的但整体仍过半失败）。v2 自己出的报告不受第 ② 条限制——它带"未完成"脚注，重写只会更完整。
-- 完成后三项：报告落地；报告和旁车都在 origin/main 的 tree 里；`git checkout data/fluid_radio_archive.json` 还原轮转。
+- 成品保护（两条，都在日志里明说、都不 push）：① origin 上已有这一天的报告、而这次手里一篇文章都没有（原始数据被清理 / 抓取全挂）；② origin 上还是 **v1 的日报**（2026-12-04 及更早，`daily_pipeline.LAST_V1_DAY`；按日期判断，不看旁车——旁车不进仓库，v1 / v2 的日报旁边都没有它），而这次需要 LLM 的文章里过半没抽到（配额用尽 / 网络挂）——残缺的 v2 报告不盖它，失败原因留在 `processed.json`，`--if-needed` 会接着重试，直到不再过半失败才换成 v2 报告。日志里对应 `status=all-failed`（新文章全败）/ `status=degraded`（有成功的但整体仍过半失败）。v2 自己出的报告不受第 ② 条限制——它带"未完成"脚注，重写只会更完整。
+- 完成后三项：报告落地；报告在 origin/main 的 tree 里（旁车 `.json` 只留本地）；`git checkout data/fluid_radio_archive.json` 还原轮转。
 
 # 用户要「推荐 N 张专辑」= 从当天报告里挑，不要重抓
 
-原料就是当天那份报告和它的旁车 `.json`，不重新抓站、不重新评分。v2 起 `###` 标题是可信的"专辑 — 艺人"，结构化字段（分数、风格、来源、角色、合集出处）直接读旁车，比在 markdown 里正则稳。
+原料就是当天那份报告和它的旁车 `.json`，不重新抓站、不重新评分。v2 起 `###` 标题是可信的"专辑 — 艺人"，结构化字段（分数、风格、来源、角色、合集出处）直接读本地的旁车（它在 amer1 的工作区里，不进仓库），比在 markdown 里正则稳。
 
 1. 最高档条数 ≥ N 就全在最高档里挑；不足才逐档往下补。
 2. 同一档内按风格互不重叠取样——10 张全是自由爵士等于只推荐了 1 张。先统计各条目 `**风格**` 的首个标签，去重后再补。
