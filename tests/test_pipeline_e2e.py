@@ -41,7 +41,7 @@ POD_ARTICLES = 7                       # 11 条产物 → 7 个 URL（其中 5 �
 
 sys.path.insert(0, str(REPO / "bin"))
 from rec_ingest import build_articles  # noqa: E402
-from rec_ledger import build_ledger, db_path  # noqa: E402
+from rec_ledger import build_ledger, db_path, import_markdown  # noqa: E402
 from rec_text import chunk_text  # noqa: E402
 
 
@@ -89,6 +89,8 @@ class Sandbox:
                   ["add", "-A"], ["commit", "-qm", "init"], ["remote", "add", "origin", self.origin],
                   ["push", "-q", "origin", "main"]):
             self._git(c, self.root)
+        # 旧日报一次性转换进本地台账库（生产上是 python3 bin/rec_ledger.py --import）；管线平时只读库
+        assert import_markdown(self.root, date(2026, 12, 5)) == [OLD_REPORT.stem]
         self.dd = self.root / SUB
         self.dd.mkdir(parents=True)
         for name in only or SOURCES + ((POD,) if with_pod else ()):
@@ -165,11 +167,20 @@ def items_of(path: Path) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["items"]
 
 
-def db_release_rows(sb) -> int:
-    """本地台账库里的发行 / 提及行数（数真实对象，不数日志行）。"""
+def db_release_rows(sb, day: str) -> int:
+    """本地台账库里某一天的发行 / 提及行数（数真实对象，不数日志行）。"""
     con = sqlite3.connect(db_path(sb.root))
     try:
-        return con.execute("SELECT COUNT(*) FROM ledger_releases").fetchone()[0]
+        return con.execute("SELECT COUNT(*) FROM ledger_releases WHERE date = ?", (day,)).fetchone()[0]
+    finally:
+        con.close()
+
+
+def recorded(sb) -> set[str]:
+    """本地台账库里记了哪些日期。"""
+    con = sqlite3.connect(db_path(sb.root))
+    try:
+        return {d for (d,) in con.execute("SELECT date FROM ledger_days")}
     finally:
         con.close()
 
@@ -240,7 +251,7 @@ def test_full_run_on_the_real_day(tmp_path):
     assert str(sb.report_path().relative_to(sb.root)) in set(sb.origin_tree())
     assert not sb.sidecar_path().exists() and "台账库已记入 2026-12-04" in r.stdout
     # 台账库里是当天的全部发行（进主列表的 + 此前推过的 + 低分的）
-    assert db_release_rows(sb) == len(hs) + len(repeat_lines(md)) == RELEASES
+    assert db_release_rows(sb, DATE) == len(hs) + len(repeat_lines(md)) == RELEASES
 
 
 # ── watchdog / 增量 ────────────────────────────────────────
@@ -396,7 +407,7 @@ def test_mostly_failed_v2_run_never_replaces_a_legacy_report(tmp_path):
     assert "还是 v1 的日报" in r.stdout and "保留现有报告" in r.stdout, r.stdout + r.stderr
     assert sb.report_path().read_bytes() == legacy and sb.origin_commits() == commits
     assert (sb.dd / "processed.v1.json").exists()
-    assert not db_path(sb.root).exists()                     # 没 push 的报告不进台账库
+    assert "2026-12-04" not in recorded(sb)                    # 没 push 的报告不进台账库
     proc = sb.processed()
     assert _settled(proc) == 3 and _failed(proc) > 100
 
@@ -417,7 +428,7 @@ def test_mostly_failed_v2_run_never_replaces_a_legacy_report(tmp_path):
     md = sb.report_path().read_text(encoding="utf-8")
     assert sb.report_path().read_bytes() != legacy and f"recommend/{SUB}.md" in sb.origin_tree()
     assert not sb.sidecar_path().exists()
-    assert build_ledger(sb.root, date(2026, 12, 5)).stats()["db_days"] == 1     # push 成功 → 记进台账库
+    assert "2026-12-04" in recorded(sb)                        # push 成功 → 记进台账库
     assert "⚠ 未完成" not in md and sb.processed()["meta"]["error_keys"] == []
 
 
@@ -464,9 +475,22 @@ def test_no_json_is_written_and_the_ledger_lives_in_a_local_db(tmp_path):
 
     assert ignored(rel_db) and not ignored(rel_report)                     # 库被忽略，日报没被连带排除
     assert sh(["git", "status", "--porcelain", "--", "data"], sb.root, check=False).stdout.strip() == ""
-    # 台账：这一天的结构化身份来自库（db_days=1），12-02 的旧日报来自 markdown
+    # 台账：12-02 的旧日报是转换进库的，这一天的结构化身份是 push 成功后记进去的；都在同一个库里
     s = build_ledger(sb.root, date(2026, 12, 5)).stats()
-    assert (s["days"], s["legacy_days"], s["db_days"]) == (2, 1, 1)
+    assert (s["days"], s["legacy_days"]) == (2, 1)
+
+
+def test_a_missing_ledger_db_stops_the_run_instead_of_shipping_duplicates(tmp_path):
+    """管线只读台账库：库文件不在就停下（不调 LLM、不出报告），并给出重建命令；照命令重装之后照常出货。"""
+    sb = Sandbox(tmp_path, with_pod=False)
+    db_path(sb.root).unlink()
+    r = sb.full()
+    assert r.returncode != 0 and "DONE" not in r.stdout
+    out = r.stdout + r.stderr
+    assert "台账库不在" in out and "rec_ledger.py --import" in out
+    assert sb.calls() == [] and sb.report_path().exists() is False
+    assert import_markdown(sb.root, date(2026, 12, 5)) == [OLD_REPORT.stem]
+    assert_done(sb.full())
 
 
 def test_legacy_report_is_judged_by_date(tmp_path):

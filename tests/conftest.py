@@ -102,6 +102,24 @@ def replayed(art, fid: str):
 
 
 @pytest.fixture(scope="session")
+def legacy_root(tmp_path_factory):
+    """12-02、12-04 两份真实 v1 日报已经转换进本地台账库的 root（库在临时目录里，不碰夹具目录）。
+
+    相当于生产上做过的一次性转换：python3 bin/rec_ledger.py --import。
+    """
+    import shutil
+    from datetime import date
+
+    from rec_ledger import import_markdown
+
+    need_fixtures()
+    root = tmp_path_factory.mktemp("legacy-ledger")
+    shutil.copytree(REC, root / "recommend")
+    assert import_markdown(root, date(2026, 12, 5)) == ["2026-12-02", "2026-12-04"]
+    return root
+
+
+@pytest.fixture(scope="session")
 def processed_v2(art) -> dict:
     """由真实录制的响应构成的 v2 processed.json（2026-12-04），结构与 daily_pipeline 写出的一致。"""
     import daily_pipeline as dp

@@ -5,7 +5,7 @@ category: music
 cron_job: music-daily-recs / a889d709f680（北京时间 08:10，Asia/Shanghai，agent 任务，投递微信）
 cron_watchdog: 补货没有独立 cron，需要时手动跑 bin/daily_pipeline.py --if-needed（有失败文章 / 晚到的尾巴文件时才动手）
 author: hermes-agent
-version: 12.2
+version: 12.3
 license: MIT
 created: 2026-05-07
 updated: 2026-12-07
@@ -25,7 +25,7 @@ metadata:
                   git pull
                   RSS 60 → HTML 17（14 纯 HTTP + 3 Camofox）        抓取产物：rss_merged.json + *_reviews.json
                   接入   rec_ingest      每个网页 = 一篇"文章"（同一 URL 的多条产物并成一篇）
-                  台账   rec_ledger      之前推过的文章直接跳过，不调 LLM
+                  台账   rec_ledger      之前推过的文章直接跳过，不调 LLM（只读本地台账库）
                   抽取   rec_llm         一篇文章 → 它实际评述的 N 张发行（逐张评分 + 中文简评）+ 代码校验
                   合并   rec_render      同日多站评同一张 → 一条；此前推过的 → 不进主列表
                   报告   recommend/YYYY/MM/YYYY-MM-DD.md（给人看，进 GitHub；唯一的成品，没有 json）
@@ -159,7 +159,7 @@ textura, syrphe
 | 接入 | `rec_ingest.py` | 抓取产物 → 文章；HTML 转纯文本保留段落；剥 feed 页脚；按站点标题惯例给线索；广告预过滤 | 否 |
 | 站点标题语法 | `rec_grammars.py` | 格式稳定的站的标题拆分规则 + 给 LLM 的"本站惯例"提示 | 否 |
 | 文本 | `rec_text.py` | HTML → 文本、实体解码、分块（每块 ≤ 3500 字符，不丢字）、归一化 | 否 |
-| 台账 | `rec_ledger.py` | 本地台账库 `data/music_ledger.db`（日报 push 成功后入账）+ 库里没记的旧日子从 `recommend/` 的日报解析：哪些 URL 推过、哪些发行推过（分 / 角色） | 否 |
+| 台账 | `rec_ledger.py` | 本地台账库 `data/music_ledger.db`：哪些 URL 推过、哪些发行推过（分 / 角色）。v2 的日子在日报 push 成功后入账；v1 的 192 份旧日报是 2026-12-07 一次性转换进来的（`--import`）。**运行时只读库，不读日报 markdown**；库不在就停下 | 否 |
 | 抽取 | `rec_llm.py` + `provider_failover.py` | 文章 → 发行；校验；长文分块后归并 | **是（唯一）** |
 | 身份 / 合并 | `rec_identity.py` | 身份键、同日合并（整篇乐评 > 合集评述 > 提及） | 否 |
 | 渲染 | `rec_render.py` | 当天视图：同日合并 → 跨日抑制 → 分档排序 → markdown（只写 .md，不写 json） | 否 |
@@ -182,7 +182,7 @@ $PY bin/rec_render.py --date-dir 2026/12/2026-12-04                            #
 |---|---|---|
 | `YYYY/MM/YYYY-MM-DD/processed.json` | ❌（3 天后清理） | v2，`meta.schema = 2`：逐篇文章的抽取结果（kind、概要、发行、提及、丢弃、失败原因）、`done_keys` / `error_keys` / `partial_keys`、LLM 用量。**抽取每完成一篇就落盘**，进程被杀 / 配额中途用尽不丢已完成的结果 |
 | `recommend/YYYY/MM/YYYY-MM-DD.md` | ✅ 永远 | 成品日报。**GitHub 上只放它** |
-| `data/music_ledger.db` | ❌（本地，不删） | 跨日去重的台账库：v2 日报 **push 成功后**把当天的发行（艺人 + 专辑、角色、分数、来源）、合集提及、文章 URL 记进去，下次运行读它。和 v1 时代的 `data/music_archive.db` 一样是本地文件；库丢了的话那些日子退回解析日报 markdown |
+| `data/music_ledger.db` | ❌（本地，不删） | 跨日去重的台账库：v2 日报 **push 成功后**把当天的发行（艺人 + 专辑、角色、分数、来源）、合集提及、文章 URL 记进去，运行时只读它，不再解析日报 markdown。v1 时代的 192 份旧日报是 2026-12-07 一次性转换进来的（每条 `###` 标题一行，角色一律 primary）。**库文件不在时管线直接停下**并给出重建命令 `python3 bin/rec_ledger.py --import`；换机器 / 新克隆之后第一次运行前也要先跑它 |
 | `YYYY/MM/YYYY-MM-DD/processed.v1.json` | ❌ | 迁移当天自动改名留下的旧格式文件，不用管 |
 
 # 报告结构
@@ -289,7 +289,7 @@ RSS 层（`fast-rss-scrape.py`）对所有站一致；HTML 层各站脚本的选
 
 测试绿不等于能出货。按顺序：
 
-1. `MUSIC_RECORD_ROOT=/tmp/x .venv/bin/python3 -m pytest tests/` 全绿（amer1 上约 55 秒、117 个用例；端到端用例会把整条管道当子进程跑在沙箱里）。夹具只在这台机器上，别处克隆的仓库跑出来是一串 skipped——那不是全绿。假 SDK 在 `tests/fakeanth/`，签名要和 `provider_failover._call_anthropic` 的调用一致。
+1. `MUSIC_RECORD_ROOT=/tmp/x .venv/bin/python3 -m pytest tests/` 全绿（amer1 上约 55 秒、121 个用例；端到端用例会把整条管道当子进程跑在沙箱里）。夹具只在这台机器上，别处克隆的仓库跑出来是一串 skipped——那不是全绿。假 SDK 在 `tests/fakeanth/`，签名要和 `provider_failover._call_anthropic` 的调用一致。
 2. 改过抓取器 → 拿真实站点跑到临时目录，看条数、`title` 非空、正文不重复（跨文章重复 body 靠肉眼看不出来，必须统计）。
 3. 改过 LLM 层 → 先 `--replay` 回放录制；需要新录制时 `rec_llm.py --fixtures --ids a,b --record tests/fixtures/llm`，**只跑必要的几篇**。
 4. 交付前三层对账：文档里引用的每个路径都存在（`ls`）；每个脚本的 `--help` 跑得通；cron `a889d709f680` 还在且 enabled。
@@ -398,6 +398,8 @@ print('文章', len(d['articles']), '| 台账挡下', m.get('history_dropped'), 
 | `error_keys` 很大，`errors` 里是 429 / Token Plan | LLM 配额耗尽，是"抽取的空"不是"抓取的空"。MiniMax 的 2056 是套餐用完（要充值 / 升级），不是等一等就好的限流；兜底不限量：MiniMax 封顶时，当天剩下的调用全部走 GLM |
 | `errors` 里是"不可重试的 4xx" / `(2013)` 之类 | 请求本身被接口拒绝（参数、鉴权、订阅、模型名），重试没用；看错误原文 |
 | 某站 0 条但无报错 | 月更 / 停更 / 落在窗口外，或反爬页返回 200 且 0 条（`references/2026-10-23-fastly-client-challenge.md`） |
+| 日志里有 `台账库不在` / `台账库读不出来`，运行直接结束 | `data/music_ledger.db` 丢了或坏了。管线不会带着空台账跑（那会满屏推过的碟，还会把旧文章全部重新调一遍 LLM）。修：`python3 bin/rec_ledger.py --import`，然后重跑 |
+| 日志里有 `台账库写入失败` | 报告已经 push，但这一天没入账，明天的去重不知道它。修：`python3 bin/rec_ledger.py --import`（按日报的标题行补，结构化的身份就没了） |
 
 问"昨天哪些站爬失败"时把三态分开报：抓取失败（日志里点名）/ 抓到但零产出 / 根本没跑到。证据在 cron 输出 `~/.hermes/cron/output/a889d709f680/*.md` 的 `## Response` 段，不要翻原始数据目录（只留 3 天）。
 

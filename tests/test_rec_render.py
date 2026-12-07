@@ -8,7 +8,7 @@ import re
 from datetime import date, datetime
 
 import build_archive_db as old_parser
-from conftest import FIX, REC
+from conftest import REC
 from rec_identity import release_key
 from rec_ledger import Ledger, build_ledger, day_rows, record_day
 from rec_render import TZ, _heading, assemble_day, render_markdown, write_markdown
@@ -199,10 +199,10 @@ def test_same_album_from_two_sites_is_one_entry_with_a_cross_reference(processed
     assert ("**另评**: [The Quietus](https://thequietus.com/quietus-reviews/etc/harold-budd-la-bella-vista-review/)（8/10）") in md
 
 
-def test_album_recommended_two_days_ago_is_not_repeated(processed_v2):
+def test_album_recommended_two_days_ago_is_not_repeated(processed_v2, legacy_root):
     """真实场景：Harold Budd 的 La Bella Vista 在 12-02 的日报里推过
     （'### Harold Budd :: La Bella Vista'，7/10），12-04 的抓取里 Aquarium Drunkard 这篇又出现了。"""
-    ledger = build_ledger(FIX, date(2026, 12, 4))
+    ledger = build_ledger(legacy_root, date(2026, 12, 4))
     day, md = render(processed_v2, ledger)
     s = day["stats"]
     assert (s["releases"], s["recommended"], s["repeats"]) == (14, 13, 1)
@@ -220,8 +220,8 @@ def test_album_recommended_two_days_ago_is_not_repeated(processed_v2):
     assert sum(1 for r in rows if r[0] == "Harold Budd") == 1          # 重复的那张也入账：明天的台账仍然知道它
 
 
-def test_repeat_rules_score_jump_and_mention_upgrade(processed_v2):
-    ledger = build_ledger(FIX, date(2026, 12, 4))
+def test_repeat_rules_score_jump_and_mention_upgrade(processed_v2, legacy_root):
+    ledger = build_ledger(legacy_root, date(2026, 12, 4))
     album = "The Sound in San Francisco: Live at Keystone Korner"
     assert ledger.prior("Stan Getz", album).last_score == 7          # 12-02 推过，7/10
     # 同一个水平再来一次 → 压掉
@@ -267,12 +267,12 @@ def test_mentions_are_grouped_under_their_roundup(processed_v2):
             f"(https://acloserlisten.com/2026/12/04/acl-2026-the-happiest-music-of-the-year/)：Rone — Megaptera")
     assert line in sec["🗒 合集提及"]
     rows, _ = day_rows(day)
-    assert [r for r in rows if r[3] == "mention"] == [("Rone", "Megaptera", None, "mention", "A Closer Listen", acl["url"])]
+    assert [r[:6] for r in rows if r[3] == "mention"] == [("Rone", "Megaptera", None, "mention", "A Closer Listen", acl["url"])]
 
 
-def test_writing_a_report_leaves_only_markdown(tmp_path, processed_v2):
+def test_writing_a_report_leaves_only_markdown(tmp_path, processed_v2, legacy_root):
     """日报 markdown 是唯一的成品：写报告不再产生 json，recommend/ 下只有 .md。"""
-    day = assemble_day(processed_v2, build_ledger(FIX, date(2026, 12, 4)))
+    day = assemble_day(processed_v2, build_ledger(legacy_root, date(2026, 12, 4)))
     out = tmp_path / "recommend" / "2026" / "12"
     write_markdown(day, out / "2026-12-04.md")
     assert [p.name for p in out.iterdir()] == ["2026-12-04.md"]
@@ -284,5 +284,5 @@ def test_writing_a_report_leaves_only_markdown(tmp_path, processed_v2):
     assert not (tmp_path / "data").exists()                             # 写报告本身不碰台账库
     record_day(tmp_path, day)
     led = build_ledger(tmp_path, date(2026, 12, 5))
-    assert (led.stats()["db_days"], led.stats()["picks"]) == (1, 14)
+    assert (led.stats()["picks"], led.stats()["legacy_days"]) == (14, 0)
     assert led.seen_url(urls[-1])

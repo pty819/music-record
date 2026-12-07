@@ -38,8 +38,9 @@ __pycache__/
 #       git check-ignore -v recommend/YYYY/MM/YYYY-MM-DD.md     → 必须没有任何输出（日报不能被连带排除）。
 /recommend/**/*.json
 
-# 跨日去重的台账库（rec_ledger）：v2 日报 push 成功后把当天的发行 / 提及 / 文章 URL 记进去，下次运行读它。
-# 本地文件，不进仓库——和 v1 时代的 data/music_archive.db 一样。丢了的话那些日子退回解析日报 markdown。
+# 跨日去重的台账库（rec_ledger）：v2 日报 push 成功后把当天的发行 / 提及 / 文章 URL 记进去；v1 时代的旧日报
+# 是 2026-12-07 一次性转换进来的（python3 bin/rec_ledger.py --import）。管线平时只读库，不读日报 markdown。
+# 本地文件，不进仓库——和 v1 时代的 data/music_archive.db 一样。丢了（换机器、被清理）就再跑一次 --import。
 /data/music_ledger.db
 /data/music_ledger.db-*
 

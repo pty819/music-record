@@ -329,8 +329,8 @@ def record_ledger(day: dict) -> None:
     try:
         n = record_day(ROOT, day)
     except Exception as e:      # 报告已经 push 了，台账记不上不能让整次运行算失败
-        _log(f"⚠ 台账库写入失败（{e}）：{day.get('date')} 这一天没有结构化入账，"
-             f"之后的去重会退回解析这一天的日报 markdown。")
+        _log(f"⚠ 台账库写入失败（{e}）：{day.get('date')} 这一天没有入账，明天的去重不知道它。"
+             f"修法：python3 bin/rec_ledger.py --import（按日报的标题行补进库，结构化的身份就没了）。")
         return
     _log(f"台账库已记入 {day.get('date')}：{n} 行发行 / 提及。")
 
