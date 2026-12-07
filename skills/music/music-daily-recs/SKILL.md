@@ -275,7 +275,7 @@ RSS 层（`fast-rss-scrape.py`）对所有站一致；HTML 层各站脚本的选
 | `recommend/YYYY/MM/YYYY-MM-DD.md` | ✅ 永远 | 成品：给人看的日报。**GitHub 上只放它** |
 | `data/music_ledger.db` | ❌ | 跨日去重的台账库（`rec_ledger`）。日报 push 成功后入账；本地文件，`.gitignore` 挡着 |
 | `bin/` `skills/` `tests/` `data/sites.json` `data/fluid_radio_archive.json` | ✅ 永远 | 代码、文档、站点配置、fluid_radio 的存档货源 |
-| `data/music_archive.db` | ❌ | v1 时代的跨天账本（按"标题整行"认专辑，分不出艺人和专辑名）。2026-12-04 起管线不再用它去重，改走 `data/music_ledger.db`；它和 `build_archive_db.py` 保留为可选的分析工具（`python3 bin/build_archive_db.py` 从 `recommend/` 全量重建） |
+| `data/music_archive.db` | ❌ | v1 时代的跨天账本（按"标题整行"认专辑，分不出艺人和专辑名）。2026-12-04 起管线不再用它去重，改走 `data/music_ledger.db`；库文件 2026-12-07 按用户要求删除（36 MB，12-04 之后没人用）。`build_archive_db.py` 保留，运行它会从 `recommend/` 重建这个文件 |
 | `YYYY/MM/YYYY-MM-DD/` 下的抓取与中间产物 | ❌ | 可再生；只留 3 天，`prune_raw_data.py` 出货后自动清（年份目录不写死，跨年不用改） |
 
 - 调试必须在设了 `MUSIC_RECORD_ROOT` 的沙箱里跑，否则会真的去抓线上站点、往生产仓库写当天目录、轮转 `data/fluid_radio_archive.json`。沙箱里同时会：跳过清理、跳过看板清理、用自己的锁文件、禁用真实兜底 provider。
