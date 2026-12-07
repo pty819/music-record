@@ -6,7 +6,7 @@ LLM   tests/fakeanth 的假 SDK：按文章 URL 回放真实录制的响应（�
       锁文件也在沙箱里，不会挡住生产的那一把。
 
 覆盖旧 tests/test_incremental.py 的全部场景（空尾巴、晚到的 Camofox 文件、URL 变体、全挂、失败重试、
-旧格式迁移），外加 v2 新增的：合集页合并、跨日台账跳过、日报必须进仓库而旁车只留本地、空报告保护。
+旧格式迁移），外加 v2 新增的：合集页合并、跨日台账跳过、日报必须进仓库且不产生 json（台账在本地库里）、空报告保护。
 
 这一天的真实数字（下面的断言用）：接入 361 篇文章；12-02 的日报已推过其中 5 篇；351 篇需要调 LLM；
 有真实录制的 3 篇（A Closer Listen 年度榜单 10 张、ProgArchives 1 张、Avant Music News 新闻 0 张）→ 11 张发行。
@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -40,7 +41,7 @@ POD_ARTICLES = 7                       # 11 条产物 → 7 个 URL（其中 5 �
 
 sys.path.insert(0, str(REPO / "bin"))
 from rec_ingest import build_articles  # noqa: E402
-from rec_ledger import build_ledger  # noqa: E402
+from rec_ledger import build_ledger, db_path  # noqa: E402
 from rec_text import chunk_text  # noqa: E402
 
 
@@ -164,13 +165,23 @@ def items_of(path: Path) -> list[dict]:
     return json.loads(path.read_text(encoding="utf-8"))["items"]
 
 
+def db_release_rows(sb) -> int:
+    """本地台账库里的发行 / 提及行数（数真实对象，不数日志行）。"""
+    con = sqlite3.connect(db_path(sb.root))
+    try:
+        return con.execute("SELECT COUNT(*) FROM ledger_releases").fetchone()[0]
+    finally:
+        con.close()
+
+
 # ── 全量 ───────────────────────────────────────────────────
 
 
 def test_full_run_on_the_real_day(tmp_path):
-    """2026-12-04 的真实抓取产物 → 一份 v2 日报 + 旁车，日报推到 origin（旁车只留本地）。"""
+    """2026-12-04 的真实抓取产物 → 一份 v2 日报，推到 origin；不产生 json，台账记进本地库。"""
     sb = Sandbox(tmp_path)
-    got = assert_done(sb.full())
+    r = sb.full()
+    got = assert_done(r)
     proc = sb.processed()
     meta, arts = proc["meta"], proc["articles"]
     assert meta["schema"] == 2 and (got["raw"], len(arts)) == (ARTICLES - HISTORY,) * 2
@@ -225,13 +236,11 @@ def test_full_run_on_the_real_day(tmp_path):
     assert "Seasons — Ai Yamamoto" in hs and "ACL 2026 ~ The Happiest Music of the Year" not in hs
     assert f"共整理 {ARTICLES - HISTORY} 篇文章" in md and f"另有 {HISTORY} 篇是此前已处理过的文章" in md
     assert "⚠ 未完成" not in md and "📰 资讯与专题" in md
-    side = json.loads(sb.sidecar_path().read_text(encoding="utf-8"))
-    assert side["schema"] == 2 and len(side["releases"]) == RELEASES
-    # GitHub 上只放日报；旁车照常生成、留在工作区给台账用（2026-12-07 起不进仓库）
-    rel_report, rel_side = (str(p.relative_to(sb.root)) for p in (sb.report_path(), sb.sidecar_path()))
-    assert rel_report in set(sb.origin_tree()) and rel_side not in set(sb.origin_tree())
-    # 旁车里是当天的全部发行（进主列表的 + 此前推过的）：数真实对象，不数日志行
-    assert len(side["releases"]) == len(hs) + len(repeat_lines(md))
+    # GitHub 上只放日报，json 不再生成；push 成功后当天的结构化身份记进本地台账库（不进仓库）
+    assert str(sb.report_path().relative_to(sb.root)) in set(sb.origin_tree())
+    assert not sb.sidecar_path().exists() and "台账库已记入 2026-12-04" in r.stdout
+    # 台账库里是当天的全部发行（进主列表的 + 此前推过的 + 低分的）
+    assert db_release_rows(sb) == len(hs) + len(repeat_lines(md)) == RELEASES
 
 
 # ── watchdog / 增量 ────────────────────────────────────────
@@ -386,7 +395,8 @@ def test_mostly_failed_v2_run_never_replaces_a_legacy_report(tmp_path):
     assert_done(r, pushed=False)
     assert "还是 v1 的日报" in r.stdout and "保留现有报告" in r.stdout, r.stdout + r.stderr
     assert sb.report_path().read_bytes() == legacy and sb.origin_commits() == commits
-    assert not sb.sidecar_path().exists() and (sb.dd / "processed.v1.json").exists()
+    assert (sb.dd / "processed.v1.json").exists()
+    assert not db_path(sb.root).exists()                     # 没 push 的报告不进台账库
     proc = sb.processed()
     assert _settled(proc) == 3 and _failed(proc) > 100
 
@@ -406,7 +416,8 @@ def test_mostly_failed_v2_run_never_replaces_a_legacy_report(tmp_path):
     assert "status=updated" in r.stdout, r.stdout + r.stderr
     md = sb.report_path().read_text(encoding="utf-8")
     assert sb.report_path().read_bytes() != legacy and f"recommend/{SUB}.md" in sb.origin_tree()
-    assert f"recommend/{SUB}.json" not in sb.origin_tree() and sb.sidecar_path().exists()
+    assert not sb.sidecar_path().exists()
+    assert build_ledger(sb.root, date(2026, 12, 5)).stats()["db_days"] == 1     # push 成功 → 记进台账库
     assert "⚠ 未完成" not in md and sb.processed()["meta"]["error_keys"] == []
 
 
@@ -437,28 +448,31 @@ def test_report_blocked_by_gitignore_fails_the_push_loudly(tmp_path):
     assert sb.origin_commits() == commits and sb.report_path().exists()     # 报告在本地，没 push
 
 
-def test_sidecar_stays_local_and_never_reaches_origin(tmp_path):
-    """用户只要 GitHub 上整理干净的日报（2026-12-07）：json 旁车照常生成、留在工作区给台账用，但不进仓库。"""
+def test_no_json_is_written_and_the_ledger_lives_in_a_local_db(tmp_path):
+    """json 是一次性的中间产物（用户 2026-12-07）：日报做好就不再有 json。跨日去重的账本是本地 sqlite，
+    不进仓库——和 v1 时代的 data/music_archive.db 一样。"""
     sb = Sandbox(tmp_path, with_pod=False)
     assert_done(sb.full())
     tree = set(sb.origin_tree())
-    rel_report, rel_side = (str(p.relative_to(sb.root)) for p in (sb.report_path(), sb.sidecar_path()))
+    rel_report, rel_db = (str(p.relative_to(sb.root)) for p in (sb.report_path(), db_path(sb.root)))
     assert rel_report in tree and not any(p.startswith("recommend/") and p.endswith(".json") for p in tree)
-    assert sb.sidecar_path().exists()                                   # 本地还在
+    assert not sb.sidecar_path().exists()                                  # 根本不生成 json
+    assert db_path(sb.root).exists() and rel_db not in tree
 
     def ignored(rel: str) -> bool:
         return sh(["git", "check-ignore", "-q", rel], sb.root, check=False).returncode == 0
 
-    assert ignored(rel_side) and not ignored(rel_report)                # 是被忽略，日报没被连带排除
-    # 台账照样读得到这一天：这一天的旁车被当成 v2 的结构化数据，而不是退回去解析 markdown
-    ledger = build_ledger(sb.root, date(2026, 12, 5))
-    assert ledger.stats()["days"] == 2 and ledger.stats()["legacy_days"] == 1
+    assert ignored(rel_db) and not ignored(rel_report)                     # 库被忽略，日报没被连带排除
+    assert sh(["git", "status", "--porcelain", "--", "data"], sb.root, check=False).stdout.strip() == ""
+    # 台账：这一天的结构化身份来自库（db_days=1），12-02 的旧日报来自 markdown
+    s = build_ledger(sb.root, date(2026, 12, 5)).stats()
+    assert (s["days"], s["legacy_days"], s["db_days"]) == (2, 1, 1)
 
 
-def test_legacy_report_is_judged_by_date_not_by_sidecar(tmp_path):
-    """v1 / v2 按日期区分（LAST_V1_DAY），不看 origin 上有没有 json 旁车——旁车 2026-12-07 起不进仓库。"""
+def test_legacy_report_is_judged_by_date(tmp_path):
+    """v1 / v2 按日期区分（LAST_V1_DAY）：v1 的日报没有任何结构化记录，v2 的在本地台账库里、不进仓库。"""
     sb = Sandbox(tmp_path, with_pod=False)
-    for day in ("2026-12-04", "2026-12-06"):                            # 两份都没有旁车，只有日报
+    for day in ("2026-12-04", "2026-12-06"):                            # origin 上只有日报，台账库是空的
         p = sb.root / "recommend" / "2026" / "12" / f"{day}.md"
         p.write_text(f"# {day}\n", encoding="utf-8")
     for c in (["add", "-A"], ["commit", "-qm", "reports"], ["push", "-q", "origin", "main"]):

@@ -3,7 +3,8 @@
 
 08:10（Asia/Shanghai）cron 跑整条：
   git pull → RSS → HTML → 接入成文章 → 跨日台账过滤 → LLM 抽取（每篇文章 → 它评述的 N 张发行）
-  → 同日合并 / 跨日抑制 → 报告（markdown 进仓库；同名 json 旁车只留在本地）→ git push → 末尾 spawn Camofox worker
+  → 同日合并 / 跨日抑制 → 报告（markdown，唯一的成品）→ git push → 记进本地台账库
+  → 末尾 spawn Camofox worker
 
 增量 / watchdog 复用本脚本：
   - 缺报告 → 出货
@@ -49,7 +50,7 @@ _HERMES_HOME = Path.home() / ".hermes" / "hermes-agent"
 STUCK_STATUSES = ("blocked", "todo", "ready", "running", "review", "triage", "scheduled")
 SCHEMA = 2
 # v1（一个 URL = 一张专辑）时代出的日报到这一天为止；2026-12-05 起的日报都是 v2 出的。
-# 成品保护靠它区分 v1 / v2——不能看 origin 上有没有 json 旁车，旁车从 2026-12-07 起只留在本地。
+# 成品保护靠它区分 v1 / v2：按日期判断，不看有没有结构化记录（v1 的日报没有，v2 的记录在本地台账库里）。
 LAST_V1_DAY = date(2026, 12, 4)
 
 
@@ -82,10 +83,6 @@ def date_dir_for(d: date) -> Path:
 
 def report_path_for(d: date) -> Path:
     return ROOT / "recommend" / d.strftime("%Y") / d.strftime("%m") / f"{d.isoformat()}.md"
-
-
-def json_path_for(d: date) -> Path:
-    return report_path_for(d).with_suffix(".json")
 
 
 def acquire_lock() -> int:
@@ -314,12 +311,28 @@ def assemble(d: date, proc: dict, log=_log) -> dict:
 
 
 def write_report(d: date, day: dict) -> Path:
-    from rec_render import write_outputs
+    from rec_render import write_markdown
 
     out = report_path_for(d)
-    write_outputs(day, out, json_path_for(d))
+    write_markdown(day, out)
     _log(f"报告 → {out}（推荐 {day['stats']['recommended']} 条）")
     return out
+
+
+def record_ledger(day: dict) -> None:
+    """报告 push 成功之后，把这一天的发行 / 提及 / 文章 URL 记进本地台账库（data/music_ledger.db，不进仓库）。
+
+    只记 push 成功的：没发出去的报告不进台账，不会压掉之后真正发得出去的推荐。
+    """
+    from rec_ledger import record_day
+
+    try:
+        n = record_day(ROOT, day)
+    except Exception as e:      # 报告已经 push 了，台账记不上不能让整次运行算失败
+        _log(f"⚠ 台账库写入失败（{e}）：{day.get('date')} 这一天没有结构化入账，"
+             f"之后的去重会退回解析这一天的日报 markdown。")
+        return
+    _log(f"台账库已记入 {day.get('date')}：{n} 行发行 / 提及。")
 
 
 def incremental_update(d: date, date_dir: Path, *, skip_push: bool = False, max_workers: int = 2) -> str:
@@ -355,6 +368,8 @@ def incremental_update(d: date, date_dir: Path, *, skip_push: bool = False, max_
             msg=f"music-recs: {d.isoformat()} incremental +{len(newly_settled)} articles "
                 f"(releases {day['stats']['recommended']})",
         )
+        if pushed:
+            record_ledger(day)
     proc["meta"].setdefault("incremental_runs", []).append({
         "at": datetime.now(TZ).isoformat(timespec="seconds"),
         "new": len(last["new"]), "retried_ok": len(fixed), "releases": day["stats"]["recommended"],
@@ -367,11 +382,11 @@ def incremental_update(d: date, date_dir: Path, *, skip_push: bool = False, max_
 
 def git_push_daily(d: date, msg: str | None = None) -> bool:
     report = report_path_for(d)
-    # 只提交成品：日报 + 归档增量。两类 json 不进仓库：
+    # 只提交成品：日报 + 归档增量。两类文件不进仓库：
     #   - raw 中间产物（date_dir 下的 rss_merged / processed / *_reviews.json）：可再生的中间态，
     #     按策略只保留 3 天。
-    #   - 日报旁边的 json 旁车：给 rec_ledger 跨日去重用的本地数据。GitHub 上只放整理干净的日报
-    #     （用户 2026-12-07 的要求；.gitignore 里有 /recommend/**/*.json）。它照常生成，只是不 add。
+    #   - 本地台账库 data/music_ledger.db：跨日去重的账本（v1 的 data/music_archive.db 也是这么办的）。
+    #     GitHub 上只放整理干净的日报（用户 2026-12-07 的要求）。
     #
     # ⚠️ 必须的（日报）和可有可无的（归档增量）分两次 add：`git add a b` 里只要有一个
     # 路径不存在，整条命令就 fatal，a 也不会被加进去——日报明明生成了却报"没进 index"。
@@ -499,8 +514,7 @@ def report_on_origin(d: date) -> bool:
 def legacy_report_on_origin(d: date) -> bool:
     """origin 上有这一天的日报，而它是 v1（一个 URL = 一张专辑）时代出的。
 
-    按日期判断（LAST_V1_DAY），不看有没有 json 旁车：旁车从 2026-12-07 起只留在本地、不进仓库，
-    origin 上 v1 和 v2 的日报旁边都没有它。
+    按日期判断（LAST_V1_DAY）：v1 的日报没有任何结构化记录，v2 的结构化身份在本地台账库里、不进仓库。
     """
     return d <= LAST_V1_DAY and report_on_origin(d)
 
@@ -630,6 +644,8 @@ def main(argv: list[str] | None = None) -> int:
                 pushed = False
                 if not args.skip_push:
                     pushed = git_push_daily(d)
+                    if pushed:
+                        record_ledger(day)
 
             if not args.skip_swarm:
                 spawn_swarm()

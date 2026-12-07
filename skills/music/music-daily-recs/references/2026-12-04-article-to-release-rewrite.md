@@ -30,7 +30,7 @@ v1 的模型是「**一个 URL = 一张专辑**」。v2 改成「**一篇文章 
 
 **写法差异的宽容**：`rec_identity.same_key` 在艺人相同、专辑名只是写法不同时视为同一张（真实：the_classic_review 那篇的两段分别写成 `Daphnis et Chloé / Le sacre du printemps` 和 `Ravel: Daphnis et Chloé – Stravinsky: Le sacre du printemps`；分数 7 与 4，合并后取平均 6）。单词专辑名、`Album One / Album Two` 不合并。
 
-**跨日台账不落盘**：`rec_ledger.build_ledger()` 每次从 `recommend/` 重建——有 `.json` 旁车的日子读旁车（身份键、角色、分数），没有的旧日子解析 `###` 标题行（v2 日报的标题行同样能被这套正则解析，所以旁车丢了也只是降级，不是失效）。旁车从 2026-12-07 起只留在 amer1 的工作区、不进仓库，见第 6 节第 14 条。旧日报里没拆出艺人的整行标题，按「艺人 + 专辑」压成同一形式去对，所以 `Harold Budd :: La Bella Vista` 能被 v2 的 `(Harold Budd, La Bella Vista)` 认出来。
+**跨日台账在本地 sqlite 里**（`data/music_ledger.db`，不进仓库；2026-12-07 起，见第 6 节第 15 条）：`rec_ledger.build_ledger()` 先读库——v2 日报 push 成功后，`daily_pipeline` 把当天的发行（身份键、角色、分数、来源）、合集提及、文章 URL 记进去；库里没有记录的日子（v1 时代的旧日报）解析 `recommend/` 里的 `###` 标题行。库丢了也只是降级，不是失效：那几天退回解析标题行。旧日报里没拆出艺人的整行标题，按「艺人 + 专辑」压成同一形式去对，所以 `Harold Budd :: La Bella Vista` 能被 v2 的 `(Harold Budd, La Bella Vista)` 认出来。
 
 **抑制规则**（`rec_render.assemble_day`）：台账里出现过的发行进「此前已推荐过」，除非上次只是合集提及、或上次 ≤ 4 分而这次 ≥ 8 分（后者标 `**再评**`）。
 
@@ -41,7 +41,7 @@ v1 的模型是「**一个 URL = 一张专辑**」。v2 改成「**一篇文章 
                           │
                        rec_llm（唯一调 LLM 的地方，分块 → 逐条校验 → 跨段归并）
                           │
-                       rec_identity（同日合并）──▶ rec_render ──▶ md + json
+                       rec_identity（同日合并）──▶ rec_render ──▶ md ──push 成功──▶ rec_ledger 记进本地库
 ```
 
 `rec_text`（HTML → 保留段落的文本、实体解码、feed 页脚剥离、分块、归一化）、`rec_grammars`（站点标题惯例 + `--probe`）、`provider_failover`（容错、输出预算、token 用量）。
@@ -102,7 +102,7 @@ GLM 抽出来的东西（人工看了全部 20 篇）：年度榜单那篇抽出
 - **写死的年份**：`prune_raw_data.py`、`scrape_html_parallel.py`、`kanban-swarm.py` 和 6 个抓取器里写死的 `2026` / `2026/06/某天` 全部改成按日期推算（跨年不用再改代码）。
 - **站点表生成器**：`gen_skill_site_table.py` 自 2026-10-27 起一直是坏的（`musique_machine` 同时在 RSS 层和 `SCRIPTS` 里，四层相加 83 ≠ 82，直接 `sys.exit`），所以文档里的「83 站 / 5 个 worker」早就过期。修好后：**82 站 = 60 RSS + 17 HTML（14 纯 HTTP + 3 Camofox）+ 4 Camofox worker + 2 skip**，双轨站单列。
 - **`.gitignore`**：`/2026/` → `/20*/`（锚定仓库根不变，跨年不用改）。
-- **成品保护加了第二条**：origin 上还是 v1 的日报、而这一轮需要 LLM 的文章里过半没抽到时，不拿残缺的 v2 报告盖它（`daily_pipeline.legacy_report_on_origin` / `_mostly_failed`）。失败原因留在 `processed.json`，`--if-needed` 接着重试，直到不再过半失败才换。新的一天没有旧报告可保护时不受影响：照常出报告、脚注写明"未完成"。（当时靠「origin 上有没有 `.json` 旁车」区分 v1 / v2；**2026-12-07 起旁车不进仓库**，改成按日期判断：`LAST_V1_DAY = 2026-12-04`。）
+- **成品保护加了第二条**：origin 上还是 v1 的日报、而这一轮需要 LLM 的文章里过半没抽到时，不拿残缺的 v2 报告盖它（`daily_pipeline.legacy_report_on_origin` / `_mostly_failed`）。失败原因留在 `processed.json`，`--if-needed` 接着重试，直到不再过半失败才换。新的一天没有旧报告可保护时不受影响：照常出报告、脚注写明"未完成"。（当时靠「origin 上有没有 `.json` 旁车」区分 v1 / v2；2026-12-07 起改成按日期判断：`LAST_V1_DAY = 2026-12-04`。）
 
 ## 6. 过程中发现并修掉的真实 bug
 
@@ -118,8 +118,10 @@ GLM 抽出来的东西（人工看了全部 20 篇）：年度榜单那篇抽出
 10. **配额封顶后每篇再打一次 429**：配额是 provider 级的，一天几百篇一篇打一次既没意义也是在硬撞。现在报过一次就冷却 10 分钟，到点再探。
 11. **4xx 也重试**：2026-10-09 的事故记录把"订阅类错误不该重试"写成了教训，代码里一直没改。现在 4xx 直接换下一个 provider。
 12. **乐评没有发行时静默消失**：模型判成 album_review / multi_review 却一张发行都不给（或只有被降级后丢掉的提及）时，文章不进推荐、不进资讯、`dropped` 也是空的。真实运行里两篇 boomkat 单曲评述就这样没了。现在归进资讯并记 `no_release`。
-13. **旁车被 `.gitignore` 挡住时 push 成功**：`git add` 打印 "ignored" 但退出码是 0。现在报告或旁车没进 index 就 `SystemExit`。（2026-12-07 起旁车本来就不进仓库，这道检查只盯日报，见第 14 条。）
-14. **（已撤回）我把日报的 json 旁车当成成品提交进了仓库**：v2 上线时让 `git_push_daily` 把 `recommend/YYYY/MM/YYYY-MM-DD.json` 和日报一起提交，12-05、12-06、12-07 三天每天多一个 json。这违反了仓库自己的纪律（只提交成品；用户早就说过别把没用的东西放进仓库），而 SKILL.md 里「报告**和旁车**都要在 tree 里」的说法又把这个错误写成了验收标准。用户 2026-12-07：「你怎么给我把每天的整理json也搞进github仓里面了…我只需要这个整理干净的md就好了」。改法：`.gitignore` 加 `/recommend/**/*.json`；`git_push_daily` 只 add 日报、index 检查也只查日报；`legacy_report_on_origin` 改成按日期（`LAST_V1_DAY`）区分 v1 / v2，不再看 origin 上有没有旁车；三份已提交的旁车用 `git rm --cached` 停止跟踪（本地文件保留，没有重写历史，旧提交里还能看到它们）。旁车本身照常生成，`rec_ledger` 照常读它。
+13. **旁车被 `.gitignore` 挡住时 push 成功**：`git add` 打印 "ignored" 但退出码是 0。现在报告没进 index 就 `SystemExit`。（2026-12-07 起不再有旁车，这道检查只盯日报，见第 14、15 条。）
+14. **（已撤回）我把日报的 json 旁车当成成品提交进了仓库**：v2 上线时让 `git_push_daily` 把 `recommend/YYYY/MM/YYYY-MM-DD.json` 和日报一起提交，12-05、12-06、12-07 三天每天多一个 json。这违反了仓库自己的纪律（只提交成品；用户早就说过别把没用的东西放进仓库），而 SKILL.md 里「报告**和旁车**都要在 tree 里」的说法又把这个错误写成了验收标准。用户 2026-12-07：「你怎么给我把每天的整理json也搞进github仓里面了…我只需要这个整理干净的md就好了」。改法：`.gitignore` 加 `/recommend/**/*.json`；`git_push_daily` 只 add 日报、index 检查也只查日报；`legacy_report_on_origin` 改成按日期（`LAST_V1_DAY`）区分 v1 / v2，不再看 origin 上有没有旁车；三份已提交的旁车用 `git rm --cached` 停止跟踪（本地文件保留，没有重写历史，旧提交里还能看到它们）。旁车本身照常生成，`rec_ledger` 照常读它。（同日稍后被第 15 条取代：旁车彻底取消。）
+
+15. **（用户纠正）json 旁车根本不该存在，去重该用本地 sqlite**：第 14 条我只做到「旁车不进仓库」，还把它留在 amer1 的工作区里当台账的数据源。用户 2026-12-07：「而且这json本来不就是一次性的吗，你用完制作好了markdown了删了就好」「之前我们不是有个本地的sqlite，不追踪不上库的，用它来做去重的吗」。核实 v1 的代码（`/root/.hermes/skill-backups/music-daily-recs.2026-12-04-v1/scripts/daily_pipeline.py`）：v1 确实把本地不进 git 的 `data/music_archive.db` 当跨天账本——`history_keys()` 从它读已推过的条目，push 成功后用 `build_archive_db.py` 重建它。是 v2 重写拆掉了这条路。改法：新增本地台账库 `data/music_ledger.db`（`.gitignore` 挡着。旧库按「标题整行」认专辑、分不出艺人和专辑名，结构没有沿用；旧库和 `build_archive_db.py` 原样保留）；`rec_ledger.record_day()` 在日报 push 成功后把当天的发行 / 提及 / 文章 URL 记进去，`build_ledger()` 按日期重放——库里有记录的日子读库，其余日子解析日报 markdown；`rec_render` 不再写 json。12-05 ~ 12-07 三天用当时的 json 种进库（158 / 54 / 65 行），新旧实现导出的台账逐字段比对一致（195 天、12,787 张发行、13,480 个 URL）之后才删 json。两个设计点：① **必须按日期重放**——第一版先放库里的记录再放旧日报，195 天里有 14 张碟（先在旧日报里出现、后来又被评过）的「最近一次」被取成旧的那次，上线前比对时抓到，已补单测；② **库只记 push 成功的日子**——没发出去的报告不进台账，不会压掉之后真正发得出去的推荐。库文件坏了（不是合法的 SQLite）时，读的那一侧退回解析 markdown 并说明，写的那一侧把坏文件挪到一旁重建。
 
 ## 7. 一次事故（如实记录）
 

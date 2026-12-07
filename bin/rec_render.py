@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""rec_render — 把一天的抽取结果并成"当天视图"，渲染成日报 markdown 和结构化旁车。
+"""rec_render — 把一天的抽取结果并成"当天视图"，渲染成日报 markdown。
 
 旧管线 generate_report.py 做的事只有一件：把 processed.json 的条目按分排序、一个条目
 一个 ### 标题。条目的 album / artist 是抓取器用正则从标题里猜的，所以报告里才会同时出现
@@ -15,8 +15,9 @@ v2 在这里做四件事（纯函数，不调 LLM）：
 标题行保持 `### {专辑} — {艺人}`，`**风格**` / `**评分**: N/10` / `**来源**: [..](..)` 三行
 的格式不变，build_archive_db.py 这类按行解析的工具继续可用。
 
-旁车 JSON（recommend/YYYY/MM/YYYY-MM-DD.json）是当天的结构化成品：身份键、角色、分数、来源。
-它不进报告正文，但台账（rec_ledger）靠它跨日去重——markdown 标题行不足以表达身份。
+日报 markdown 是唯一的成品。跨日去重要用的结构化身份（艺人、专辑、角色、分数、来源）不落成文件：
+报告 push 成功之后，daily_pipeline 调 rec_ledger.record_day(day) 把它们记进本地台账库
+data/music_ledger.db（不进仓库）。这里不写任何 json。
 
 命令行：python3 bin/rec_render.py --date-dir 2026/12/2026-12-04 [--write]
 """
@@ -284,40 +285,13 @@ def render_markdown(day: dict, now: datetime | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
-# ── 旁车 JSON ──────────────────────────────────────────────
+# ── 写文件 ────────────────────────────────────────────────
 
 
-def _slim(r: dict) -> dict:
-    keys = ("key", "artist", "album", "score", "role", "source", "url", "from_kind", "archive_pick",
-            "also_sources", "verified", "tags")
-    return {k: r[k] for k in keys if r.get(k) not in (None, False, [], "")}
-
-
-def sidecar(day: dict) -> dict:
-    """当天的结构化成品。低分与重复的发行也写进来——明天它们也在台账里。"""
-    return {
-        "schema": 2,
-        "date": day["date"],
-        "releases": [_slim(r) for r in day["releases"] + day["repeats"] + day["low"]],
-        "mentions": [
-            {"key": m.get("key"), "artist": m["artist"], "album": m["album"], "source": g["source"], "url": g["url"]}
-            for g in day["mention_groups"] for m in g["items"] if m.get("key")
-        ],
-        "articles": [{"url": a["url"], "title": a["title"], "source": a["source"], "site_id": a["site_id"],
-                      "kind": a["kind"]} for a in day["articles"]],
-        "meta": {
-            "counts": {k: v for k, v in day["stats"].items() if k != "kinds"},
-            "kinds": day["stats"]["kinds"],
-            "llm": (day.get("meta") or {}).get("llm") or {},
-            "generated_at": datetime.now(TZ).isoformat(timespec="seconds"),
-        },
-    }
-
-
-def write_outputs(day: dict, report: Path, side: Path) -> None:
+def write_markdown(day: dict, report: Path) -> None:
+    """只写日报 markdown。跨日去重用的结构化身份由 rec_ledger.record_day 记进本地台账库，这里不写 json。"""
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(render_markdown(day), encoding="utf-8")
-    side.write_text(json.dumps(sidecar(day), ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -328,7 +302,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="把 processed.json（v2）渲染成日报（不调 LLM）")
     ap.add_argument("--date-dir", required=True, help="日期目录，如 2026/12/2026-12-04")
     ap.add_argument("--root", default=None, help="仓库根目录（算跨日台账用；默认按脚本位置推断）")
-    ap.add_argument("--write", action="store_true", help="写 recommend/ 下的 md 与 json；默认只把 markdown 打印到 stdout")
+    ap.add_argument("--write", action="store_true",
+                    help="把 markdown 写到 recommend/ 下；默认只打印到 stdout。不记台账库——那是 push 成功之后的事")
     args = ap.parse_args(argv)
     proc = json.loads((Path(args.date_dir) / "processed.json").read_text(encoding="utf-8"))
     if (proc.get("meta") or {}).get("schema") != 2:
@@ -343,10 +318,14 @@ def main(argv: list[str] | None = None) -> int:
     root = Path(args.root) if args.root else Path(__file__).resolve().parent.parent
     d = _date.fromisoformat(proc["meta"]["date"])
     day = assemble_day(proc, rec_ledger.build_ledger(root, d, log=lambda m: print(m, file=sys.stderr)))
-    sub = root / "recommend" / d.strftime("%Y") / d.strftime("%m")
-    write_outputs(day, sub / f"{d.isoformat()}.md", sub / f"{d.isoformat()}.json")
+    write_markdown(day, report_path(root, d))
     print(f"✅ {day['stats']}")
     return 0
+
+
+def report_path(root: Path, d) -> Path:
+    sub = Path(root) / "recommend" / d.strftime("%Y") / d.strftime("%m")
+    return sub / f"{d.isoformat()}.md"
 
 
 if __name__ == "__main__":

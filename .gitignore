@@ -31,13 +31,17 @@ __pycache__/
 /data/music_archive.db
 /data/music_archive.db-*
 
-# 日报旁边的 .json 旁车（v2 每天和日报一起写）：只是本地去重台账（rec_ledger）的数据源，不是成品。
-# GitHub 上只放整理干净的日报（用户 2026-12-07 的要求）。旁车照常生成、留在工作区；
-# 哪一天的旁车丢了，台账会退回解析那一天的日报 markdown，跨日去重不会整体失效。
-# 2026-12-05 ~ 12-07 的三份曾被提交进仓库，12-07 起停止跟踪（git rm --cached，本地文件保留）。
+# 日报旁边曾经每天写一个 .json 旁车（v2 上线到 2026-12-07）：本地去重台账的数据源，被当成成品提交了
+# 三天（12-05 ~ 12-07）。用户要求 GitHub 上只放整理干净的日报；后来 json 干脆不再生成——跨日去重的账本
+# 回到本地 sqlite（见下面的 data/music_ledger.db）。这条规则留着当护栏：recommend/ 下只应该有 .md。
 # 判据：git check-ignore -v recommend/YYYY/MM/YYYY-MM-DD.json   → 命中这条规则；
 #       git check-ignore -v recommend/YYYY/MM/YYYY-MM-DD.md     → 必须没有任何输出（日报不能被连带排除）。
 /recommend/**/*.json
+
+# 跨日去重的台账库（rec_ledger）：v2 日报 push 成功后把当天的发行 / 提及 / 文章 URL 记进去，下次运行读它。
+# 本地文件，不进仓库——和 v1 时代的 data/music_archive.db 一样。丢了的话那些日子退回解析日报 markdown。
+/data/music_ledger.db
+/data/music_ledger.db-*
 
 # 测试夹具是真实抓取产物 + 真实 LLM 录制（82 个站点的文章全文，约 1.9MB）。仓库是公开的，全文不进仓库；
 # 夹具只留在 amer1 的 <仓库>/tests/fixtures/，没有它的机器上相关用例会明确跳过（tests/conftest.py）。

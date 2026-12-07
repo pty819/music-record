@@ -4,15 +4,14 @@
 它的第一个标题是 "### ACL 2026 ~ The Happiest Music of the Year"——整篇合集被当成一张专辑。
 """
 import copy
-import json
 import re
 from datetime import date, datetime
 
 import build_archive_db as old_parser
 from conftest import FIX, REC
 from rec_identity import release_key
-from rec_ledger import Ledger, build_ledger
-from rec_render import TZ, _heading, assemble_day, render_markdown, sidecar, write_outputs
+from rec_ledger import Ledger, build_ledger, day_rows, record_day
+from rec_render import TZ, _heading, assemble_day, render_markdown, write_markdown
 
 NOW = datetime(2026, 12, 4, 10, 0, tzinfo=TZ)
 OLD_1204 = REC / "2026" / "12" / "2026-12-04.md"
@@ -162,14 +161,15 @@ def test_failed_and_truncated_articles_are_called_out(processed_v2):
             "1 篇结果不完整（长文部分段落失败或输出被截断）。当天的推荐可能偏少。*") in md
 
 
-def test_low_scores_are_not_shown_but_stay_in_the_structured_output(processed_v2):
+def test_low_scores_are_not_shown_but_stay_in_the_ledger_records(processed_v2):
     proc = copy.deepcopy(processed_v2)
     budd = next(r for rec in proc["articles"].values() for r in rec["releases"] if r["artist"] == "Harold Budd")
     budd["score"] = 2                                  # 低于 3 分：用户要求不展示
     day, md = render(proc)
     assert "La Bella Vista — Harold Budd" not in heads(md) and "La Bella Vista" not in md
     assert day["stats"]["low"] == 1 and day["stats"]["recommended"] == 13
-    assert any(r["score"] == 2 and r["artist"] == "Harold Budd" for r in sidecar(day)["releases"])
+    rows, _ = day_rows(day)
+    assert any(r[0] == "Harold Budd" and r[1] == "La Bella Vista" and r[2] == 2 for r in rows)   # 明天的台账仍然知道它
 
 
 def test_empty_day_keeps_the_old_wording():
@@ -177,7 +177,7 @@ def test_empty_day_keeps_the_old_wording():
     md = render_markdown(day, now=NOW)
     assert "# 🎵 每日音乐推荐 — 2026-12-04\n\n共整理 0 篇文章，筛选 0 条推荐。\n" in md
     assert heads(md) == [] and "**来源**" not in md
-    assert sidecar(day)["releases"] == []
+    assert day_rows(day) == ([], [])
 
 
 # ── 同日合并与跨日抑制 ─────────────────────────────────────
@@ -216,8 +216,8 @@ def test_album_recommended_two_days_ago_is_not_repeated(processed_v2):
     assert (f"[Aquarium Drunkard](https://aquariumdrunkard.com/2026/12/02/harold-budd-la-bella-vista/)评 6/10") in sec
     # 重复的只列一笔，不占 ### 标题：按 ### 计数的旧工具不会把它算成新推荐
     assert len(heads(md)) == 13 and s["releases"] == 14
-    side = sidecar(day)
-    assert sum(1 for r in side["releases"] if r["artist"] == "Harold Budd") == 1     # 明天的台账仍然知道它
+    rows, _ = day_rows(day)
+    assert sum(1 for r in rows if r[0] == "Harold Budd") == 1          # 重复的那张也入账：明天的台账仍然知道它
 
 
 def test_repeat_rules_score_jump_and_mention_upgrade(processed_v2):
@@ -266,21 +266,23 @@ def test_mentions_are_grouped_under_their_roundup(processed_v2):
     line = (f"- [ACL 2026 ~ The Happiest Music of the Year]"
             f"(https://acloserlisten.com/2026/12/04/acl-2026-the-happiest-music-of-the-year/)：Rone — Megaptera")
     assert line in sec["🗒 合集提及"]
-    assert sidecar(day)["mentions"] == [{"key": rone["key"], "artist": "Rone", "album": "Megaptera",
-                                         "source": "A Closer Listen", "url": acl["url"]}]
+    rows, _ = day_rows(day)
+    assert [r for r in rows if r[3] == "mention"] == [("Rone", "Megaptera", None, "mention", "A Closer Listen", acl["url"])]
 
 
-def test_write_outputs_produces_report_and_sidecar(tmp_path, processed_v2):
+def test_writing_a_report_leaves_only_markdown(tmp_path, processed_v2):
+    """日报 markdown 是唯一的成品：写报告不再产生 json，recommend/ 下只有 .md。"""
     day = assemble_day(processed_v2, build_ledger(FIX, date(2026, 12, 4)))
     out = tmp_path / "recommend" / "2026" / "12"
-    write_outputs(day, out / "2026-12-04.md", out / "2026-12-04.json")
-    doc = json.loads((out / "2026-12-04.json").read_text(encoding="utf-8"))
-    assert doc["schema"] == 2 and doc["date"] == "2026-12-04"
-    assert len(doc["releases"]) == 14 and len(doc["articles"]) == 1 and doc["mentions"] == []
-    r = next(x for x in doc["releases"] if x["artist"] == "Ai Yamamoto")
-    assert r == {"key": release_key("Ai Yamamoto", "Seasons"), "artist": "Ai Yamamoto", "album": "Seasons", "score": 8,
-                 "role": "primary", "source": "A Closer Listen", "url": r["url"], "from_kind": "multi_review",
-                 "verified": "evidence", "tags": "experimental ambient drone field recording"}
-    assert "archive_pick" not in r                                   # False / 空值不写进旁车
-    assert "evidence" not in r and "cn_summary" not in r              # 正文已在 markdown 里，旁车只留身份与结构
+    write_markdown(day, out / "2026-12-04.md")
+    assert [p.name for p in out.iterdir()] == ["2026-12-04.md"]
     assert "此前已推荐过" in (out / "2026-12-04.md").read_text(encoding="utf-8")
+    # push 成功之后入账的是结构化的身份：14 张发行（13 推荐 + 1 重复），外加资讯文章的 URL
+    rows, urls = day_rows(day)
+    assert len(rows) == 14 and urls[-1] == ("https://avantmusicnews.com/2026/12/03/"
+                                            "new-and-forthcoming-releases-from-intakt-records/")
+    assert not (tmp_path / "data").exists()                             # 写报告本身不碰台账库
+    record_day(tmp_path, day)
+    led = build_ledger(tmp_path, date(2026, 12, 5))
+    assert (led.stats()["db_days"], led.stats()["picks"]) == (1, 14)
+    assert led.seen_url(urls[-1])
