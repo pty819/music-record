@@ -5149,7 +5149,7 @@
       "site_id": "fluid_radio",
       "crawl_status": "archive",
       "type": "review",
-      "_last_picked_date": null
+      "_last_picked_date": "2026-12-16"
     },
     {
       "album": "Amsterdam CS",
@@ -5239,7 +5239,7 @@
       "site_id": "fluid_radio",
       "crawl_status": "archive",
       "type": "review",
-      "_last_picked_date": "2026-10-20"
+      "_last_picked_date": "2026-12-16"
     },
     {
       "album": "Everyone Needs A Plan",
@@ -6124,7 +6124,7 @@
       "site_id": "fluid_radio",
       "crawl_status": "archive",
       "type": "review",
-      "_last_picked_date": "2026-08-16"
+      "_last_picked_date": "2026-12-16"
     },
     {
       "album": "Do Nothing",
