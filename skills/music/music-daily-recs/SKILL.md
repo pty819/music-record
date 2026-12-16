@@ -426,6 +426,8 @@ nohup env -u https_proxy -u HTTPS_PROXY -u http_proxy -u HTTP_PROXY -u SSL_CERT_
 4. 交付前逐条实测链接可达（非 200 的换成同档其它条目）；不要靠加请求头硬闯挑战页。
 5. 别用读文件工具的前 N 行当全量，按档位分段读。
 
+「推荐点电子 / 金属 / 爵士」这类**带风格限定**的请求是同一份报告的过滤视图，不是重新抓：先报命中数，再核风格标签是否与原文一致（标签会被封面带偏），逐条过 `rec_ledger.py` 去重，说明哪些条目出自同一篇文章；整个风格都落在常驻反爬站时改给官方厂牌 / Bandcamp 页。配方与坑见 `references/curating-album-picks.md`。
+
 输出每条 3–5 行：`**N. 艺人 — 专辑** ｜风格标签` + 2–4 句中文简评（从 `> ` 改写）+ 来源链接。历史配方见 `references/curating-album-picks.md`。
 
 # 仓库里的 skill 副本 ≠ 安装的 skill

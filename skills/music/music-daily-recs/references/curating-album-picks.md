@@ -77,22 +77,17 @@ for b in txt.split("\n### ")[1:]:
 print(Counter(i["score"] for i in items))
 ```
 
-## 结构化字段查 SQLite 账本（比正则 markdown 稳）
+## 「这张之前推过没有」查台账库，不要翻历史日报
 
-`data/music_archive.db` 的 `appearances` 表按报告日期存了 title_raw / source / url / score / style / quote：
+v1 的 `data/music_archive.db`（按整行标题认专辑）已随 v2 退役并删除，**别再去连它**。现行台账是 `data/music_ledger.db`，只能通过 CLI 问：
 
 ```bash
-python3 -c "
-import sqlite3
-con=sqlite3.connect('file:/home/liyifan/music-record/data/music_archive.db?mode=ro',uri=True)
-q='SELECT score,COUNT(*) FROM appearances WHERE date=? GROUP BY score ORDER BY score DESC'
-for r in con.execute(q, ('2026-11-16',)): print(r)
-q2='SELECT title_raw,source,url,score,style,quote FROM appearances WHERE date=? AND score>=? ORDER BY score DESC, style'
-for r in con.execute(q2, ('2026-11-16', 8)): print(r)
-"
+cd /home/liyifan/music-record
+python3 bin/rec_ledger.py --artist "My Dying Bride" --album "As the Flower Withers"
+# prior: 首次 2026-12-15 最近 2026-12-15 最高 8 最近角色 primary 来源 ProgArchives
 ```
 
-`date` 列存的是报告的 UTC 日期。账本由每次 push 后的 `bin/build_archive_db.py` 重建，最新一天与磁盘报告可能差几分钟——要逐字对齐仍以报告 markdown 为准。
+`prior:` 里的「首次 / 最近」早于今天 = 这张之前推过，按重复处理（见下面「按风格筛选」第 3 步）。逐字内容仍以当天报告 markdown 为准，台账只回答身份和历史。
 
 ## 当天条目数骤减 = 跨天去重在起作用，不是站点掉链子
 
@@ -117,8 +112,21 @@ done
 
 - 挑战页的识别：状态码 403/503，或 200 但响应体是 `Just a moment...` / `Performing security verification` / `Checking your browser`。
 - **不要靠加请求头硬闯。** 实测 progarchives.com 的 Review 页（`http://www.progarchives.com/Review.asp?id=…`）对普通 UA、全套浏览器头、换 https、换浏览器渲染一律停在 Cloudflare 挑战页——它是常驻反爬源，**选品时优先选其它站的同档条目**，别在这里耗时间。
+- **整个风格的条目都出自这类站时，别把选品全砍掉**：改交付该发行的官方厂牌页 / Bandcamp 页（先搜「艺人 + 专辑 + bandcamp / 厂牌名」，再逐条实测 200），并在答复里说明「原乐评链接被 Cloudflare 拦，这里给的是官方页」。交付死链和因为一个站不可达就少给几张，都比换个可达入口差。
+- **检查文章日期**：存档货源（如 fluid_radio 的 archive pick）会把几年前的旧评混进当天报告，URL 里的年份明显早于当天就剔除，并在答复里说明剔了哪条、为什么。
 - 一次实测 92 条通常有 10-12 条非 200（403/超时/404），属常态；备选池里挑同档替代即可，不必因此降低评分口径。
 - 替换后要把「被换掉的那几条」记下来在内部留档，避免下次又挑中同一条死链。
+
+## 按风格筛选（「给我推荐点电子 / 金属 / 爵士」）
+
+同一份当天报告，按 `**风格**` 里的关键词过滤后再按分数排。关键词表按请求现列（电子：electronic / electro / synth / techno / EBM / industrial / ambient / glitch / IDM / drum and bass / darkwave / hyperpop / MIDI…；金属：metal / doom / thrash / death metal / gothic / hard rock / technical / dungeon synth…），命中即可，别只认整词。
+
+四步不能省：
+
+1. **过滤后先报命中数**（「82 条里电子相关 53 条」），让用户知道池子有多大；某风格命中很少时直说「今天这个风格只有 N 条」，不要为了凑数把非该风格的条目硬塞进来。
+2. **风格标签会错，交付前对着原文核一遍。** 标签来自抽取环节，可能被封面 / 标题带偏——真实例子：一张被标成 experimental death metal 的专辑，原文明确写它是 progressive rock / neo-prog、「一点也不重」，只因封面像死亡金属。风格筛选请求里这种误标会直接误导用户，所以命中条目要读 `> ` 引言，必要时抓原文确认；发现误标就剔除，并在答复里点名纠正。
+3. **逐条过台账**（`rec_ledger.py --artist … --album …`）。当天报告里仍可能出现前几天推过的发行（换了个来源站就绕过了跨日抑制），重复的一律不交付。
+4. **同源聚类要说明。** 一篇年度榜单 / 艺人专题会被拆成多条共用一个 URL 的条目，交付时按风格差异取舍，并在答复里写清「这几条出自同一篇文章」，别让用户以为是 N 篇独立乐评。
 
 ## 交付格式要点
 
