@@ -974,6 +974,25 @@ def main() -> None:
                 if item:
                     all_items.append(item)
 
+        # ── Step 3b: one item per URL ──────────────────────────────────
+        # Multi-review aggregator pages yield one chunk per review; the
+        # downstream contract is one item per URL with the WHOLE page body
+        # (rec_ingest/rec_llm split reviews themselves). Merge chunks in
+        # order, keeping the first chunk's metadata.
+        merged: list[dict] = []
+        by_url: dict[str, dict] = {}
+        for it in all_items:
+            u = it.get("url", "")
+            if u and u in by_url:
+                tgt = by_url[u]
+                chunk_body = (it.get("body") or "").strip()
+                if chunk_body:
+                    tgt["body"] = tgt["body"].rstrip() + "\n\n" + chunk_body
+                continue
+            by_url[u] = it
+            merged.append(it)
+        all_items = merged
+
         # ── Step 4: emit JSON ──────────────────────────────────────────
         result = {
             "meta": {
