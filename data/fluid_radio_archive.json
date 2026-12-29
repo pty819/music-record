@@ -3574,7 +3574,7 @@
       "site_id": "fluid_radio",
       "crawl_status": "archive",
       "type": "review",
-      "_last_picked_date": "2026-12-04"
+      "_last_picked_date": "2026-12-29"
     },
     {
       "album": "Forgotten Hill",
@@ -5119,7 +5119,7 @@
       "site_id": "fluid_radio",
       "crawl_status": "archive",
       "type": "review",
-      "_last_picked_date": null
+      "_last_picked_date": "2026-12-29"
     },
     {
       "album": "Lost in Time",
@@ -8539,7 +8539,7 @@
       "site_id": "fluid_radio",
       "crawl_status": "archive",
       "type": "review",
-      "_last_picked_date": null
+      "_last_picked_date": "2026-12-29"
     },
     {
       "album": "Resting In A Fold Of The Fog",
