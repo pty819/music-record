@@ -228,20 +228,49 @@ def main():
         f"days={args.days}\n"
     )
 
-    try:
-        feed = feedparser.parse(FEED_URL)
-    except Exception as e:
-        sys.stderr.write(f"ERROR: feedparser failed: {e}\n")
-        _write_empty(args, now, cutoff_date, note=f"feedparser failed: {e}")
-        return
+    # WordPress /feed/ is capped at 10 entries; page 2 via ?paged=N often still
+    # holds in-window items (a busy magazine can publish 20+ posts in 36h).
+    # Cap at 2 pages per the "<2 list pages" constraint.
+    entries = []
+    feed_bozo = False
+    for page in range(1, 3):
+        url = FEED_URL if page == 1 else f"{FEED_URL}?paged={page}"
+        try:
+            feed = feedparser.parse(url)
+        except Exception as e:
+            sys.stderr.write(f"ERROR: feedparser failed on page {page}: {e}\n")
+            if page == 1:
+                _write_empty(args, now, cutoff_date, note=f"feedparser failed: {e}")
+                return
+            break
+        feed_bozo = getattr(feed, "bozo", False)
+        page_entries = feed.entries if hasattr(feed, "entries") else []
+        sys.stderr.write(
+            f"Feed page {page}: {len(page_entries)} entries; bozo={feed_bozo}\n"
+        )
+        if not page_entries:
+            break
+        new = 0
+        for e in page_entries:
+            link = e.get("link", "")
+            if any(link == x.get("link", "") for x in entries):
+                continue
+            entries.append(e)
+            new += 1
+        if new == 0:
+            break
+        # stop paging once the page's newest entry is older than the cutoff
+        page_last = entry_pubdate(page_entries[-1])
+        if page_last is not None and page_last < cutoff_date:
+            sys.stderr.write("Page tail already older than cutoff — stop paging.\n")
+            break
 
-    entries = feed.entries if hasattr(feed, "entries") else []
     if not entries:
         sys.stderr.write("WARN: feed has 0 entries\n")
         _write_empty(args, now, cutoff_date, note="Feed has 0 entries")
         return
 
-    sys.stderr.write(f"Feed: {len(entries)} entries; bozo={getattr(feed, 'bozo', False)}\n")
+    sys.stderr.write(f"Feed total across pages: {len(entries)} entries\n")
 
     results = []
     kept = 0

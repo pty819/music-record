@@ -1,7 +1,7 @@
 # 2026-06-15 API Provider Migration: Tencent Cloud hy3 → MiniMax M3
 
 > ⚠️ **2026-12-04 部分过时（v2 重写）** <!-- v2-2026-12-04 -->
-> 主模型现在是 MiniMax-M3.1-Flash（2026-12-06 改回；12-04 曾换成 M4）；本文是历史迁移记录。
+> 主模型现在是 DeepSeek-Flash（MiniMax 官方接入，2026-12-17 切换；此前 2026-12-06 改回 MiniMax-M3.1-Flash，12-04 曾换成 M4）；本文是历史迁移记录。
 > 现行做法见 `SKILL.md` 与 `references/2026-12-04-article-to-release-rewrite.md`。
 
 ## Final State

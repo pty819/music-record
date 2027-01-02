@@ -114,6 +114,8 @@ done
 - **不要靠加请求头硬闯。** 实测 progarchives.com 的 Review 页（`http://www.progarchives.com/Review.asp?id=…`）对普通 UA、全套浏览器头、换 https、换浏览器渲染一律停在 Cloudflare 挑战页——它是常驻反爬源，**选品时优先选其它站的同档条目**，别在这里耗时间。
 - **整个风格的条目都出自这类站时，别把选品全砍掉**：改交付该发行的官方厂牌页 / Bandcamp 页（先搜「艺人 + 专辑 + bandcamp / 厂牌名」，再逐条实测 200），并在答复里说明「原乐评链接被 Cloudflare 拦，这里给的是官方页」。交付死链和因为一个站不可达就少给几张，都比换个可达入口差。
 - **检查文章日期**：存档货源（如 fluid_radio 的 archive pick）会把几年前的旧评混进当天报告，URL 里的年份明显早于当天就剔除，并在答复里说明剔了哪条、为什么。
+- **ProgArchives 的 Review 多为旧专辑重评**（实测出现过 Opeth《Sorceress》、Pink Floyd《Atom Heart Mother》、Dream Theater《Images and Words》、Ulver《Kveldssanger》、Kansas、Masayoshi Takanaka 等几十年前的作品），且现在已是 Cloudflare 硬拦（curl 与浏览器都返回 “Sorry, you have been blocked”，不是挑战页）。所以它整站基本无法交付，也不该把旧专辑重评当新发行推荐；只有偶尔一条真正的新作（如 Steven Wilson 2026）值得拿厂牌官网页替换后交付。
+- **年尾 / 年初榜单季**：报告条目会骤减（25–39 条常见），且大部分条目来自年度榜单 / 冬季预告一篇里拆出的多条同链接（Post-Punk.com best-of、Noise Not Music list-favorite、ACL preview、ARBAN 杂志），属正常，不是抓取故障。
 - 一次实测 92 条通常有 10-12 条非 200（403/超时/404），属常态；备选池里挑同档替代即可，不必因此降低评分口径。
 - 替换后要把「被换掉的那几条」记下来在内部留档，避免下次又挑中同一条死链。
 

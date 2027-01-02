@@ -209,7 +209,7 @@ $PY bin/rec_render.py --date-dir 2026/12/2026-12-04                            #
 
 # LLM provider
 
-- 主 **MiniMax-M3.1-Flash**（Anthropic 兼容端点；**2026-12-06 用户决定：不用 M4，改回 M3.1-Flash**——M4 随便跑跑就把 Token Plan 用完。只改这个 skill，hermes 网关和 OpenViking 的 M4 不归这里管），兜底 **GLM-5.3-Flash**（z.ai Coding Plan）。配额类错误（429 / "Token Plan 用量上限"）不重试、立刻切换，并且 **10 分钟内不再打这个 provider**（`QUOTA_RECHECK_S`，到点自动再探一次——主模型中途恢复就能接着用；冷却期里的失败原因会带上当初那条 429 原文）；**4xx 不重试**（参数 / 鉴权 / 订阅类错误重发不会变好，直接换下一个）；其他错误每个 provider 重试 2 次再切；全挂才记为失败。**改 provider 配置后要构造一次"主挂"验证切走真的发生**，只跑 `python3 bin/provider_failover.py` 看两个都通不算数（自检里的"可用"只在真实调用返回之后才下结论）。
+- 主 **DeepSeek-Flash**（MiniMax 官方接入，Anthropic 兼容端点；**2026-12-17 用户决定：从 MiniMax-M3.1-Flash 换成 DeepSeek-Flash**——同一把 MiniMax key，模型 id `DeepSeek-Flash`；仍带 `output_config.effort=medium`），兜底 **GLM-5.3-Flash**（z.ai Coding Plan）。配额类错误（429 / "Token Plan 用量上限"）不重试、立刻切换，并且 **10 分钟内不再打这个 provider**（`QUOTA_RECHECK_S`，到点自动再探一次——主模型中途恢复就能接着用；冷却期里的失败原因会带上当初那条 429 原文）；**4xx 不重试**（参数 / 鉴权 / 订阅类错误重发不会变好，直接换下一个）；其他错误每个 provider 重试 2 次再切；全挂才记为失败。**改 provider 配置后要构造一次"主挂"验证切走真的发生**，只跑 `python3 bin/provider_failover.py` 看两个都通不算数（自检里的"可用"只在真实调用返回之后才下结论）。
 - **兜底不设上限**（2026-12-06 用户明确：「我们本来就是 fallback 链，谁让你设置上限了」）。fallback 链的意思就是主模型接不住的全部由兜底接。12-04 我自作主张加过「每次运行最多 60 次」，直接让 12-05 的日报丢了 27 篇，已删除。**不要替用户做「少出内容换额度」的取舍**；下面 GLM 的额度数字只是信息。
 - ⚠️ **必须带 `output_config.effort=medium`**（`provider_failover.REASONING_PARAMS`）。M3.1-Flash 和 M4 一样是推理模型，都不允许关思考（`thinking.type="disabled"` → 400 `model requires adaptive thinking` (2013)）。默认的自适应思考在 v2 的抽取任务上非常重。2026-12-06 实测同一批文章：
   | 文章 | 默认自适应 | `effort=low` | `effort=medium` |

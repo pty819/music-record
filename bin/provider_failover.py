@@ -15,7 +15,7 @@ provider_failover.py — 多 LLM provider 容错层，供 rec_llm.py 使用。
     全部 provider 失败时返回 (None, "all-failed", 最后的错误)。JSON 的解析与校验在 rec_llm.py 里做。
 
 provider 定义：
-  1. MiniMax-M3.1-Flash（Anthropic 兼容端点，api.minimaxi.com/anthropic），
+  1. DeepSeek-Flash（MiniMax 官方接入，Anthropic 兼容端点，api.minimaxi.com/anthropic），
      带 output_config.effort="medium"（见下面"思考强度"）
   2. GLM-5.3-Flash（z.ai Coding Plan，OpenAI 兼容）—— MiniMax 429 时兜底，不限量。
      fallback 链的意思就是主模型接不住的全部由兜底接。⚠️ 不要给兜底设调用上限：
@@ -25,7 +25,7 @@ provider 定义：
      ⚠️ 旧备 provider 火山 Ark CodingPlan 已于 2026-10-09 删除：订阅过期返回
      InvalidSubscription / HTTP 400，连续六天 0 次成功。新增 provider 往 PROVIDERS 追加即可。
 
-思考强度（2026-12-06 实测，MiniMax-M3.1-Flash）：
+思考强度（2026-12-06 实测，MiniMax-M3.1-Flash；2026-12-17 DeepSeek-Flash 同样支持 output_config.effort）：
   MiniMax 的 M4 和 M3.1-Flash 都是推理模型，而且都不允许关思考
   （thinking.type="disabled" → HTTP 400 "model requires adaptive thinking"(2013)）。
   默认的自适应思考在 v2 的抽取任务上非常重：一篇 9 张发行的合集，M3.1-Flash 默认要
@@ -97,17 +97,15 @@ def _glm_base_url():
 PROVIDERS = [
     {
         "name": "minimax",
-        "label": "MiniMax-M3.1-Flash",
+        "label": "DeepSeek-Flash",
         "api_mode": "anthropic",
         "base_url": "https://api.minimaxi.com/anthropic",
-        # 2026-12-06：从 MiniMax-M4 改回 MiniMax-M3.1-Flash（用户决定：M4 随便跑跑就把
-        # Token Plan 用完）。只改这个 skill——hermes 网关和 OpenViking 的 M4 不在这次范围内。
-        # model id 是 v1（2026-10-19 起）用的正式名；2026-12-06 在 /anthropic 端点真调 200。
-        # 实测 M3.1-Flash 在默认自适应思考下和 M4 一样重，所以必须同时带 REASONING_PARAMS
-        # （output_config.effort=medium，见文件头"思考强度"）。
-        # 注意它是推理模型：响应 content 数组会先出现 thinking 块再是 text 块，
+        # 2026-12-17：从 MiniMax-M3.1-Flash 换成 MiniMax 官方接入的 DeepSeek-Flash。
+        # model id 来自 MiniMax /v1/models 与 /anthropic/v1/models（大小写敏感：DeepSeek-Flash），
+        # 已在 /anthropic 端点实测 200；保持 reasoning effort=medium（REASONING_PARAMS）。
+        # 注意它是推理模型：响应 content 数组可能先出现 thinking 块再是 text 块，
         # 思考 token 计入 max_tokens。
-        "model": "MiniMax-M3.1-Flash",
+        "model": "DeepSeek-Flash",
         "key": _minimax_key(),
         "enabled": True,
     },
